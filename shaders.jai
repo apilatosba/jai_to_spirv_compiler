@@ -2801,6 +2801,23 @@ TestComputeRayQuery :: (data: *TestRayQueryData) {
    RayQueryTerminate(*q);
 } @compute @1
 
+TestComputeRayQueryPositionFetch :: (data: *TestRayQueryData) {
+   q: RayQuery;
+   RayQueryInitialize(*q, data.tlas, .NoOpaque, 0xFF, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000);
+   while RayQueryProceed(*q) {
+      if RayQueryGetCandidateType(*q) == .Triangle {
+         candidate := RayQueryGetIntersectionTriangleVertexPositions(*q, false);
+         if candidate[0].z > 0  RayQueryConfirmIntersection(*q);
+      }
+   }
+
+   if RayQueryGetCommittedType(*q) == .Triangle {
+      p := RayQueryGetIntersectionTriangleVertexPositions(*q, true);
+      data.dir = normalize(cross(p[1] - p[0], p[2] - p[0]));
+      data.origin = (p[0] + p[1] + p[2]) / 3;
+   }
+} @compute @1
+
 // the code after a return that isnt in a runtime if is unreachable. its variables must still be declared since the loop after them starts new blocks that use them.
 TestRayQueryAfterReturnHelper :: (data: *TestRayQueryData, $EARLY := false) -> f32 {
    #if EARLY {
@@ -2856,6 +2873,17 @@ TestRgenHitObject :: (data: *TestHitObjectData) {
    }
 
    HitObjectExecuteShader(*h, *payload);
+} @rgen
+
+TestRgenHitObjectPositionFetch :: (data: *TestHitObjectData) {
+   payload: TestRayPayload; @payload
+   h: HitObject;
+   HitObjectTraceRay(*h, data.tlas, .Opaque, 0xFF, 0, 1, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *payload);
+   if HitObjectIsHit(*h) {
+      p := HitObjectGetIntersectionTriangleVertexPositions(*h);
+      data.origin = p[0];
+      data.dir = cross(p[1] - p[0], p[2] - p[0]);
+   }
 } @rgen
 
 // the overloads: the hint and its bits
@@ -2917,6 +2945,20 @@ TestRchit :: (data: *TestRgenData) {
    payload.hit = true;
    payload.color = f32x4.{ data.values[0], 0, 0, 1 };
 } @rchit
+
+// the positions of the hit triangle come from the acceleration structure (SPV_KHR_ray_tracing_position_fetch)
+TestRchitPositionFetch :: (data: *TestRgenData) {
+   payload: TestRayPayload; @payloadin
+   p := hittrianglevertexpositions;
+   n := normalize(cross(p[1] - p[0], p[2] - p[0]));
+   corner := hittrianglevertexpositions[data.image];
+   payload.color = f32x4.{ n.x, n.y, n.z, corner.x };
+} @rchit
+
+TestRahitPositionFetch :: (data: *TestRgenData) {
+   payload: TestRayPayload; @payloadin
+   if hittrianglevertexpositions[0].y > data.values[0]  IgnoreIntersection();
+} @rahit
 
 TestRmiss :: (data: *TestRgenData) {
    payload: TestRayPayload; @payloadin
@@ -4358,6 +4400,93 @@ TestComputeWorkgroup :: (data: *TestComputeData) {
    }
 } @compute @8_8
 
+// the cost of a pixel as a heatmap: the subgroup clock at the start and at the end of the shader
+TestFragmentClock :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   start := SubgroupClock();
+   x: f32 = 0;
+   for 0..data.i - 1  x += sin(cast(f32) it);
+   cost := SubgroupClock() - start;
+   heat := saturate(cast(f32) cost / 10000);
+   return f32x4.{ heat, x, 1 - heat, 1 };
+} @fragment
+
+TestComputeDeviceClock :: (data: *TestComputeData) {
+   before := DeviceClock();
+   data.values[globalinvocationid.x] *= 2;
+   data.big = cast(s64) (DeviceClock() - before);
+} @compute @64
+
+TestFloatAtomicsData :: struct {
+   sum:    f32;
+   low:    f32;
+   high:   f32;
+   last:   f32;
+   total:  f64;
+   range:  f64;
+}
+
+// float add, min and max need their extensions, exchange is core. on workgroup variables and buffer memory
+TestComputeFloatAtomics :: (data: *TestFloatAtomicsData) {
+   partial: f32; @workgroup
+
+   if localinvocationindex == 0  partial = 0;
+   Barrier();
+
+   value := cast(f32) localinvocationindex * 0.5;
+   AtomicAdd(*partial, value);
+   AtomicMin(*data.low, value);
+   AtomicMax(*data.high, value);
+   Barrier();
+
+   if localinvocationindex == 0 {
+      old := AtomicAdd(*data.sum, partial);
+      AtomicExchange(*data.last, old);
+      AtomicAdd(*data.total, cast(f64) partial);
+      AtomicMin(*data.range, -1.0);
+      AtomicMax(*data.range, 1.0);
+      AtomicExchange(*data.range, 0.0);
+   }
+} @compute @64
+
+TestAtomicHashTableData :: struct {
+   keys:    [1024] u32;
+   counts:  [1024] u32;
+   average: f32;
+   scale:   f64;
+   wide:    s64;
+}
+
+// a hash table insert. most invocations find their key with the load and dont touch the slot with the compare exchange. load and store are on every type.
+// the key is published with release and read with acquire, so a reader that sees a key also sees what was written before it
+TestComputeAtomicLoadStore :: (data: *TestAtomicHashTableData) {
+   inserted: u32; @workgroup
+   if localinvocationindex == 0  AtomicStore(*inserted, 0);
+   Barrier();
+
+   key := globalinvocationid.x / 4 + 1;
+   slot := key % 1024;
+   while true {
+      current := AtomicLoad(*data.keys[slot], .Acquire);
+      if current == key  break;
+      if current == 0 {
+         old := AtomicCompareExchange(*data.keys[slot], 0, key, .AcquireRelease);
+         if old == 0  AtomicAdd(*inserted, 1);
+         if old == 0 || old == key  break;
+      }
+      slot = (slot + 1) % 1024;
+   }
+   AtomicAdd(*data.counts[slot], 1, semantics = .Relaxed);
+   Barrier();
+
+   if localinvocationindex == 0 {
+      AtomicStore(*data.average, cast(f32) AtomicLoad(*inserted) / 64, MemorySemantics.Release);
+      AtomicStore(*data.scale, AtomicLoad(*data.scale) * 2);
+      AtomicStore(*data.wide, AtomicLoad(*data.wide) - 1);
+      AtomicMax(*data.scale, 4.0, .Release);
+      AtomicExchange(*data.wide, 0, .Acquire);
+   }
+} @compute @64
+
 // a global variable has to have a note that says which memory it is in. it is declared in every shader that uses it
 testGlobalCache: [64] f32; @workgroup
 
@@ -4931,6 +5060,15 @@ TestMeshGlobalTaskPayload :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive
    meshvertices[0].position = testGlobalTaskPayload.model * f32x4.{ 0, 0, 0, cast(f32) count };
 } @mesh @1 @3_1 @triangles
 
+// a mesh shader cant write the task payload but it can read it with an atomic load
+TestMeshAtomicLoadTaskPayload :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   payload: TestTaskPayload; @taskpayload
+   count := AtomicLoad(*payload.count);
+   SetMeshOutputs(count, 1);
+   o[0].value = cast(f32) count;
+   meshtriangles[0] = .{ 0, 0, 0 };
+} @mesh @1 @3_1 @triangles
+
 TestWorkgroupStructWithUnusedSmallInteger :: struct {
    used:    u32;
    unused:  u16;
@@ -5129,6 +5267,24 @@ UnsupportedTaskPayloadWriteInMesh :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshP
 UnsupportedTaskPayloadCompoundWriteInMesh :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
    payload: TestTaskPayload; @taskpayload
    payload.count += 1;
+} @mesh @1 @3_1 @triangles
+
+UnsupportedAtomicLoadRelease :: (data: *TestComputeData) {
+   AtomicLoad(*data.sum, .Release);
+} @compute @1
+
+UnsupportedAtomicStoreAcquire :: (data: *TestComputeData) {
+   AtomicStore(*data.sum, 1, .AcquireRelease);
+} @compute @1
+
+UnsupportedAtomicRuntimeSemantics :: (data: *TestComputeData) {
+   semantics := ifx data.sum == 0 then MemorySemantics.Acquire else .Relaxed;
+   AtomicAdd(*data.sum, 1, semantics);
+} @compute @1
+
+UnsupportedTaskPayloadAtomicStoreInMesh :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   payload: TestTaskPayload; @taskpayload
+   AtomicStore(*payload.count, 1);
 } @mesh @1 @3_1 @triangles
 
 UnsupportedTaskPayloadAtomicInMesh :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {

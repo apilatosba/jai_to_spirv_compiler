@@ -227,6 +227,10 @@ GetRayQueryIntrinsic :: (name: string) -> *RayQueryIntrinsic {
 // the functions of RAY_QUERY_INTRINSICS: the query, then the arguments (the committed argument becomes the intersection operand)
 GenerateRayQueryIntrinsic :: (data: *CompilationData, op: SpvOp, intersection: RayQueryIntersection, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, spirvType: **Type_Info) -> SSAId {
    RequireRayQuery(data);
+   if (op == .RayQueryGetIntersectionTriangleVertexPositionsKHR) {
+      RequireCapability(data, .RayQueryPositionFetchKHR);
+      RequireExtension(data, "SPV_KHR_ray_tracing_position_fetch");
+   }
    arguments := cpc.arguments_sorted;
    procedureType := cast(*Type_Info_Procedure) header.type;
 
@@ -305,6 +309,12 @@ GetHitObjectIntrinsic :: (name: string, parameterCount: int) -> *HitObjectIntrin
 GenerateHitObjectIntrinsic :: (data: *CompilationData, op: SpvOp, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, spirvType: **Type_Info) -> SSAId {
    RequireCapability(data, .ShaderInvocationReorderEXT);
    RequireExtension(data, "SPV_EXT_shader_invocation_reorder");
+
+   // spirv only asks for ShaderInvocationReorderEXT, but the positions are only there with the position fetch feature of vulkan (rayTracingPositionFetch)
+   if (op == .HitObjectGetIntersectionTriangleVertexPositionsEXT) {
+      RequireCapability(data, .RayTracingPositionFetchKHR);
+      RequireExtension(data, "SPV_KHR_ray_tracing_position_fetch");
+   }
 
    reorders := op == .ReorderThreadWithHintEXT || op == .ReorderThreadWithHitObjectEXT || op == .HitObjectReorderExecuteShaderEXT || op == .HitObjectTraceReorderExecuteEXT;
    if (reorders) {
@@ -2131,6 +2141,10 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
          builtIn := BUILTIN_VARIABLES[it].builtIn;
          if (builtIn == .SampleId) WriteSingleInstruction(*b, .Capability, SpvCapability.SampleRateShading);
          if (builtIn == .SubgroupSize || builtIn == .SubgroupLocalInvocationId || builtIn == .NumSubgroups || builtIn == .SubgroupId)  RequireCapability(*data, .GroupNonUniform);
+         if (builtIn == .HitTriangleVertexPositionsKHR) {
+            RequireCapability(*data, .RayTracingPositionFetchKHR);
+            RequireExtension(*data, "SPV_KHR_ray_tracing_position_fetch");
+         }
          if (builtIn == .BaryCoordKHR || builtIn == .BaryCoordNoPerspKHR) {
             RequireCapability(*data, .FragmentBarycentricKHR);
             RequireExtension(*data, "SPV_KHR_fragment_shader_barycentric");
@@ -4041,6 +4055,13 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
             print_to_builder(b, "OpControlBarrier \%% \%% \%%\n", operands[0].value_pointer.(*SSAId).*, operands[1].value_pointer.(*SSAId).*, operands[2].value_pointer.(*SSAId).*);
          }
 
+         // pointer, scope, semantics, value. no result
+         case .AtomicStore; {
+            assert(operands.count == 4);
+            for operands  assert(it.type == cast(*Type_Info) SSAId);
+            print_to_builder(b, "OpAtomicStore \%% \%% \%% \%%\n", operands[0].value_pointer.(*SSAId).*, operands[1].value_pointer.(*SSAId).*, operands[2].value_pointer.(*SSAId).*, operands[3].value_pointer.(*SSAId).*);
+         }
+
          // result type, result, then the operands, all ids
          case .AtomicIAdd; #through;
          case .AtomicSMin; #through;
@@ -4051,6 +4072,10 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
          case .AtomicOr; #through;
          case .AtomicXor; #through;
          case .AtomicExchange; #through;
+         case .AtomicLoad; #through;
+         case .AtomicFAddEXT; #through;
+         case .AtomicFMinEXT; #through;
+         case .AtomicFMaxEXT; #through;
          case .AtomicCompareExchange; {
             assert(operands.count >= 3);
             for operands  assert(it.type == cast(*Type_Info) SSAId);
@@ -4405,6 +4430,7 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
          case .RayQueryGetWorldRayOriginKHR; #through;
          case .RayQueryGetIntersectionObjectToWorldKHR; #through;
          case .RayQueryGetIntersectionWorldToObjectKHR; #through;
+         case .RayQueryGetIntersectionTriangleVertexPositionsKHR; #through;
          case .IgnoreIntersectionKHR; #through;
          case .TerminateRayKHR; #through;
          case .ReportIntersectionKHR; #through;
@@ -4432,6 +4458,8 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
          case .HitObjectGetObjectRayDirectionEXT; #through;
          case .HitObjectGetObjectToWorldEXT; #through;
          case .HitObjectGetWorldToObjectEXT; #through;
+         case .HitObjectGetIntersectionTriangleVertexPositionsEXT; #through;
+         case .ReadClockKHR; #through;
          case .HitObjectGetInstanceCustomIndexEXT; #through;
          case .HitObjectGetInstanceIdEXT; #through;
          case .HitObjectGetGeometryIndexEXT; #through;
@@ -5507,6 +5535,7 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
          // all the operands are ids
          case .DemoteToHelperInvocation; #through;
          case .ControlBarrier; #through;
+         case .AtomicStore; #through;
          case .AtomicIAdd; #through;
          case .AtomicSMin; #through;
          case .AtomicUMin; #through;
@@ -5516,6 +5545,10 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
          case .AtomicOr; #through;
          case .AtomicXor; #through;
          case .AtomicExchange; #through;
+         case .AtomicLoad; #through;
+         case .AtomicFAddEXT; #through;
+         case .AtomicFMinEXT; #through;
+         case .AtomicFMaxEXT; #through;
          case .AtomicCompareExchange; {
             array_add(b, OpWordCount(op, operands.count));
             for operands {
@@ -5902,6 +5935,7 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
          case .RayQueryGetWorldRayOriginKHR; #through;
          case .RayQueryGetIntersectionObjectToWorldKHR; #through;
          case .RayQueryGetIntersectionWorldToObjectKHR; #through;
+         case .RayQueryGetIntersectionTriangleVertexPositionsKHR; #through;
          case .IgnoreIntersectionKHR; #through;
          case .TerminateRayKHR; #through;
          case .ReportIntersectionKHR; #through;
@@ -5929,6 +5963,8 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
          case .HitObjectGetObjectRayDirectionEXT; #through;
          case .HitObjectGetObjectToWorldEXT; #through;
          case .HitObjectGetWorldToObjectEXT; #through;
+         case .HitObjectGetIntersectionTriangleVertexPositionsEXT; #through;
+         case .ReadClockKHR; #through;
          case .HitObjectGetInstanceCustomIndexEXT; #through;
          case .HitObjectGetInstanceIdEXT; #through;
          case .HitObjectGetGeometryIndexEXT; #through;
@@ -6749,7 +6785,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
          } else if(GetBuiltinVariableIndex(identifier) != -1) {
             builtin := BUILTIN_VARIABLES[GetBuiltinVariableIndex(identifier)];
             pointerType := New(TypeInfoPointer);
-            pointerType.pointerTo = identifier.variable.declaration.type;
+            pointerType.pointerTo = GetFunctionStorageClassType(identifier.variable.declaration.type); // Input and Output dont have an explicit layout
             if (builtin.builtIn == .SampleMask)  pointerType.pointerTo = CreateTypeInfoArrayFixedSize(pointerType.pointerTo, 1);
             pointerType.storageClass = builtin.storageClass;
 
@@ -8834,7 +8870,24 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          RETURN(0, null);
       }
 
-      // the atomics are relaxed. the scope is the device for buffer memory and the workgroup for workgroup variables.
+      // OpReadClockKHR. the scope has to be a constant, and vulkan only has the subgroup and the device clock
+      case SUBGROUP_CLOCK_FUNCTION_NAME; #through;
+      case DEVICE_CLOCK_FUNCTION_NAME; {
+         RequireCapability(data, .ShaderClockKHR);
+         RequireExtension(data, "SPV_KHR_shader_clock");
+
+         scope := ifx identifierName == SUBGROUP_CLOCK_FUNCTION_NAME then SpvScope.Subgroup else .Device;
+         scopeSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx scope, bitSize = 32 } });
+
+         resultType := cast(*Type_Info) type_info(u64);
+         resultSSAId := GetNextSSAId(data);
+         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ReadClockKHR, GetSSAId(data, .{ type = ._Type, _type = resultType }), resultSSAId, scopeSSAId);
+         RETURN(resultSSAId, resultType);
+      }
+
+      // the scope is the device for buffer memory and the workgroup for workgroup variables. the memory semantics come from the last argument (see MemorySemantics)
+      case ATOMIC_LOAD_FUNCTION_NAME;     #through;
+      case ATOMIC_STORE_FUNCTION_NAME;    #through;
       case ATOMIC_ADD_FUNCTION_NAME;      #through;
       case ATOMIC_MIN_FUNCTION_NAME;      #through;
       case ATOMIC_MAX_FUNCTION_NAME;      #through;
@@ -8850,28 +8903,68 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          assert(pointerSpirvType != null && pointerSpirvType.type == TYPE_INFO_POINTER_TAG, "loc: %", GetLocationString(node));
          tip := cast(*TypeInfoPointer) pointerSpirvType;
          assert(tip.storageClass == .PhysicalStorageBuffer || tip.storageClass == .Workgroup || tip.storageClass == .TaskPayloadWorkgroupEXT, "atomics are on buffer memory, workgroup variables or the task payload, not on % memory. loc: %", tip.storageClass, GetLocationString(node));
-         AssertWritable(data, tip, node);
+         if (identifierName != ATOMIC_LOAD_FUNCTION_NAME) AssertWritable(data, tip, node);
 
          valueType := tip.pointerTo;
          info, isNumeric := GetNumericInfo(valueType);
-         assert(isNumeric && info.components == 1 && (info.kind == .Signed || info.kind == .Unsigned) && (info.bitSize == 32 || info.bitSize == 64), "type: %, loc: %", TypeName(valueType), GetLocationString(node));
-         if (info.bitSize == 64) data.usesInt64Atomics = true;
+         isFloat := isNumeric && info.kind == .Float;
+         assert(isNumeric && info.components == 1 && (info.kind == .Signed || info.kind == .Unsigned || info.kind == .Float) && (info.bitSize == 32 || info.bitSize == 64), "type: %, loc: %", TypeName(valueType), GetLocationString(node));
+         if (!isFloat && info.bitSize == 64) data.usesInt64Atomics = true;
 
          scope := ifx tip.storageClass == .PhysicalStorageBuffer then SpvScope.Device else SpvScope.Workgroup;
          scopeSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx scope, bitSize = 32 } });
-         relaxedSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = 0, bitSize = 32 } });
+
+         // the semantics argument has to be a constant, spirv wants the id of a constant
+         semanticsNode := argumentNodes[argumentNodes.count - 1];
+         semanticsValue, isConstant := EvaluateConstant(data, semanticsNode);
+         assert(isConstant && semanticsValue.kind == .Int, "the semantics of % has to be a constant. loc: %", identifierName, GetLocationString(semanticsNode));
+         semantics := cast(MemorySemantics) semanticsValue.bits;
+         assert(identifierName != ATOMIC_LOAD_FUNCTION_NAME  || semantics == .Relaxed || semantics == .Acquire, "% cant be % (a load cant release). loc: %", identifierName, semantics, GetLocationString(semanticsNode));
+         assert(identifierName != ATOMIC_STORE_FUNCTION_NAME || semantics == .Relaxed || semantics == .Release, "% cant be % (a store cant acquire). loc: %", identifierName, semantics, GetLocationString(semanticsNode));
+         semanticsSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx SpirvMemorySemantics(semantics), bitSize = 32 } });
+
+         // load and store are core for every type (floats need the shader*Float*Atomics feature of VK_EXT_shader_atomic_float)
+         if (identifierName == ATOMIC_LOAD_FUNCTION_NAME) {
+            resultSSAId := GetNextSSAId(data);
+            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .AtomicLoad, GetSSAId(data, .{ type = ._Type, _type = valueType }), resultSSAId, pointerSSAId, scopeSSAId, semanticsSSAId);
+            RETURN(resultSSAId, valueType);
+         }
+         if (identifierName == ATOMIC_STORE_FUNCTION_NAME) {
+            valueSSAId := GenerateInstructions(data, argumentNodes[1], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
+            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .AtomicStore, pointerSSAId, scopeSSAId, semanticsSSAId, valueSSAId);
+            RETURN(0, null);
+         }
 
          signed := info.kind == .Signed;
          op: SpvOp;
-         if identifierName == {
-            case ATOMIC_ADD_FUNCTION_NAME;      op = .AtomicIAdd;
-            case ATOMIC_MIN_FUNCTION_NAME;      op = ifx signed then SpvOp.AtomicSMin else .AtomicUMin;
-            case ATOMIC_MAX_FUNCTION_NAME;      op = ifx signed then SpvOp.AtomicSMax else .AtomicUMax;
-            case ATOMIC_AND_FUNCTION_NAME;      op = .AtomicAnd;
-            case ATOMIC_OR_FUNCTION_NAME;       op = .AtomicOr;
-            case ATOMIC_XOR_FUNCTION_NAME;      op = .AtomicXor;
-            case ATOMIC_EXCHANGE_FUNCTION_NAME; op = .AtomicExchange;
-            case ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME; op = .AtomicCompareExchange;
+         if isFloat {
+            // add, min and max are extensions (exchange is core). the language only declares the float overloads of these and of exchange
+            if identifierName == {
+               case ATOMIC_ADD_FUNCTION_NAME; {
+                  op = .AtomicFAddEXT;
+                  RequireCapability(data, ifx info.bitSize == 64 then SpvCapability.AtomicFloat64AddEXT else .AtomicFloat32AddEXT);
+                  RequireExtension(data, "SPV_EXT_shader_atomic_float_add");
+               }
+               case ATOMIC_MIN_FUNCTION_NAME; #through;
+               case ATOMIC_MAX_FUNCTION_NAME; {
+                  op = ifx identifierName == ATOMIC_MIN_FUNCTION_NAME then SpvOp.AtomicFMinEXT else .AtomicFMaxEXT;
+                  RequireCapability(data, ifx info.bitSize == 64 then SpvCapability.AtomicFloat64MinMaxEXT else .AtomicFloat32MinMaxEXT);
+                  RequireExtension(data, "SPV_EXT_shader_atomic_float_min_max");
+               }
+               case ATOMIC_EXCHANGE_FUNCTION_NAME; op = .AtomicExchange;
+               case; assert(false, "% doesnt exist for floats. loc: %", identifierName, GetLocationString(node));
+            }
+         } else {
+            if identifierName == {
+               case ATOMIC_ADD_FUNCTION_NAME;      op = .AtomicIAdd;
+               case ATOMIC_MIN_FUNCTION_NAME;      op = ifx signed then SpvOp.AtomicSMin else .AtomicUMin;
+               case ATOMIC_MAX_FUNCTION_NAME;      op = ifx signed then SpvOp.AtomicSMax else .AtomicUMax;
+               case ATOMIC_AND_FUNCTION_NAME;      op = .AtomicAnd;
+               case ATOMIC_OR_FUNCTION_NAME;       op = .AtomicOr;
+               case ATOMIC_XOR_FUNCTION_NAME;      op = .AtomicXor;
+               case ATOMIC_EXCHANGE_FUNCTION_NAME; op = .AtomicExchange;
+               case ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME; op = .AtomicCompareExchange;
+            }
          }
 
          valueTypeSSAId := GetSSAId(data, .{ type = ._Type, _type = valueType });
@@ -8881,10 +8974,13 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
             // AtomicCompareExchange(pointer, comparator, value)
             comparatorSSAId := GenerateInstructions(data, argumentNodes[1], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
             valueSSAId := GenerateInstructions(data, argumentNodes[2], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, op, valueTypeSSAId, resultSSAId, pointerSSAId, scopeSSAId, relaxedSSAId, relaxedSSAId, valueSSAId, comparatorSSAId);
+            // the semantics of when it doesnt store cant release (and cant be stronger than the ones of when it stores)
+            unequal := ifx semantics == .AcquireRelease then MemorySemantics.Acquire else ifx semantics == .Release then MemorySemantics.Relaxed else semantics;
+            unequalSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx SpirvMemorySemantics(unequal), bitSize = 32 } });
+            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, op, valueTypeSSAId, resultSSAId, pointerSSAId, scopeSSAId, semanticsSSAId, unequalSSAId, valueSSAId, comparatorSSAId);
          } else {
             valueSSAId := GenerateInstructions(data, argumentNodes[1], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, op, valueTypeSSAId, resultSSAId, pointerSSAId, scopeSSAId, relaxedSSAId, valueSSAId);
+            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, op, valueTypeSSAId, resultSSAId, pointerSSAId, scopeSSAId, semanticsSSAId, valueSSAId);
          }
 
          RETURN(resultSSAId, valueType);
@@ -9848,6 +9944,19 @@ CanEndInvocation :: (data: *CompilationData, function: *Code_Procedure_Header, v
 }
 
 // the task payload is read only in mesh shaders. spirv-val doesnt check this.
+// the memory semantics operand of an atomic. an ordering orders buffer, workgroup and image memory, like the semantics of SubgroupBarrier
+SpirvMemorySemantics :: (semantics: MemorySemantics) -> SpvMemorySemanticsMask {
+   MEMORY :: SpvMemorySemanticsMask.UniformMemoryMask | .WorkgroupMemoryMask | .ImageMemoryMask;
+   if semantics == {
+      case .Relaxed;        return .MaskNone;
+      case .Acquire;        return .AcquireMask | MEMORY;
+      case .Release;        return .ReleaseMask | MEMORY;
+      case .AcquireRelease; return .AcquireReleaseMask | MEMORY;
+   }
+   assert(false, "semantics: %", semantics);
+   return .MaskNone;
+}
+
 AssertWritable :: (data: *CompilationData, pointerType: *TypeInfoPointer, node: *Code_Node) {
    assert(data.shaderType != .Mesh || pointerType.storageClass != .TaskPayloadWorkgroupEXT, "a @% variable is read only in mesh shaders. loc: %", TASK_PAYLOAD_QUALIFIER, GetLocationString(node));
 }
@@ -11140,6 +11249,9 @@ DetermineDeclarationType :: (data: *CompilationData, node: *Code_Node) -> *Type_
    // workgroup variables dont have an explicit layout either (that would need WorkgroupMemoryExplicitLayoutKHR)
    // the task payload is workgroup memory too. the task and the mesh shader declare the same type so they agree on the layout.
    isLocalDeclaration := storageClass == .Function || storageClass == .Workgroup || storageClass == .TaskPayloadWorkgroupEXT;
+
+   // builtins are Input or Output, those dont have an explicit layout either (hittrianglevertexpositions is an array)
+   if (GetBuiltinVariableIndex(.{ type = .Variable, variable.declaration = cd }) != -1)  isLocalDeclaration = true;
 
    if (storageClass == .Workgroup) {
       assert(data.shaderType == .Compute || data.shaderType == .Mesh || data.shaderType == .Task, "workgroup variables only exist in compute, mesh and task shaders. loc: %", GetLocationString(node));

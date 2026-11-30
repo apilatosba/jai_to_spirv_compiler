@@ -260,6 +260,8 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
 AtomicCpuBody :: (name: string) -> string {
    combined := "";
    if name == {
+      case ATOMIC_LOAD_FUNCTION_NAME;              return "return atomic_load(pointer);";
+      case ATOMIC_STORE_FUNCTION_NAME;             return "atomic_store(pointer, value);";
       case ATOMIC_EXCHANGE_FUNCTION_NAME;          return "return atomic_exchange(pointer, value);";
       case ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME;  return "success, old := compare_and_swap(pointer, comparator, value); return old;";
       case ATOMIC_ADD_FUNCTION_NAME;  combined = "old + value";

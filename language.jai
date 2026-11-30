@@ -477,6 +477,7 @@ BUILTIN_VARIABLES :: BuiltinVariable.[
    .{ "primitiveid",          "s32",      .PrimitiveId,              .Rchit | .Rahit | .Rint | .Fragment, .Input }, // in a fragment shader it is what the mesh shader wrote (meshprimitives)
    .{ "objecttoworld",        "f32x3x4",  .ObjectToWorldKHR,         .Rchit | .Rahit | .Rint, .Input },
    .{ "worldtoobject",        "f32x3x4",  .WorldToObjectKHR,         .Rchit | .Rahit | .Rint, .Input },
+   .{ "hittrianglevertexpositions", "[3] f32x3", .HitTriangleVertexPositionsKHR, .Rchit | .Rahit, .Input }, // object space positions of the hit triangle (SPV_KHR_ray_tracing_position_fetch). the blas has to be built with VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_DATA_ACCESS_BIT_KHR
    .{ "fragcoord",            "f32x4",    .FragCoord,                .Fragment, .Input },
    .{ "frontfacing",          "bool",     .FrontFacing,              .Fragment, .Input },
    .{ "sampleid",             "s32",      .SampleId,                 .Fragment, .Input }, // SampleRateShading
@@ -778,6 +779,7 @@ RAY_QUERY_INTRINSICS :: RayQueryIntrinsic.[
    .{ "RayQueryGetIntersectionObjectRayDirection",  "(q: *RayQuery, committed: bool) -> f32x3",    .RayQueryGetIntersectionObjectRayDirectionKHR,     .Argument  },
    .{ "RayQueryGetIntersectionObjectToWorld",       "(q: *RayQuery, committed: bool) -> f32x3x4",  .RayQueryGetIntersectionObjectToWorldKHR,          .Argument  },
    .{ "RayQueryGetIntersectionWorldToObject",       "(q: *RayQuery, committed: bool) -> f32x3x4",  .RayQueryGetIntersectionWorldToObjectKHR,          .Argument  },
+   .{ "RayQueryGetIntersectionTriangleVertexPositions", "(q: *RayQuery, committed: bool) -> [3] f32x3", .RayQueryGetIntersectionTriangleVertexPositionsKHR, .Argument }, // object space, see hittrianglevertexpositions
    .{ "RayQueryGetRayTMin",                         "(q: *RayQuery) -> f32",                       .RayQueryGetRayTMinKHR,                            .None      },
    .{ "RayQueryGetRayFlags",                        "(q: *RayQuery) -> RayFlags",                  .RayQueryGetRayFlagsKHR,                           .None      },
    .{ "RayQueryGetWorldRayOrigin",                  "(q: *RayQuery) -> f32x3",                     .RayQueryGetWorldRayOriginKHR,                     .None      },
@@ -839,6 +841,7 @@ HIT_OBJECT_INTRINSICS :: HitObjectIntrinsic.[
    .{ "HitObjectGetObjectRayDirection",            "(h: *HitObject) -> f32x3",                                                                                               .HitObjectGetObjectRayDirectionEXT              },
    .{ "HitObjectGetObjectToWorld",                 "(h: *HitObject) -> f32x3x4",                                                                                             .HitObjectGetObjectToWorldEXT                   },
    .{ "HitObjectGetWorldToObject",                 "(h: *HitObject) -> f32x3x4",                                                                                             .HitObjectGetWorldToObjectEXT                   },
+   .{ "HitObjectGetIntersectionTriangleVertexPositions", "(h: *HitObject) -> [3] f32x3",                                                                                 .HitObjectGetIntersectionTriangleVertexPositionsEXT }, // object space, see hittrianglevertexpositions
    .{ "HitObjectGetInstanceCustomIndex",           "(h: *HitObject) -> s32",                                                                                                 .HitObjectGetInstanceCustomIndexEXT             },
    .{ "HitObjectGetInstanceId",                    "(h: *HitObject) -> s32",                                                                                                 .HitObjectGetInstanceIdEXT                      },
    .{ "HitObjectGetGeometryIndex",                 "(h: *HitObject) -> s32",                                                                                                 .HitObjectGetGeometryIndexEXT                   },
@@ -876,6 +879,12 @@ HIT_OBJECT_INTRINSICS :: HitObjectIntrinsic.[
 // waits for all the invocations of the subgroup, and makes the writes to memory before it visible to them
 #insert #run sprint("% :: () { } @%", SUBGROUP_BARRIER_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
 
+// a 64 bit counter that goes up with time (SPV_KHR_shader_clock). the difference of two reads is a cost, not a time in seconds.
+// the subgroup clock is only comparable within the same subgroup (the start and the end of a shader). the device clock is comparable across the whole device, vulkan support for it is optional.
+// on the cpu they are the monotonic time in nanoseconds
+#insert #run sprint("% :: () -> u64 { return cast(u64) to_nanoseconds(current_time_monotonic()); } @%", SUBGROUP_CLOCK_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+#insert #run sprint("% :: () -> u64 { return cast(u64) to_nanoseconds(current_time_monotonic()); } @%", DEVICE_CLOCK_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
 // any hit shaders: the hit is ignored / the ray stops here. both end the shader
 #insert #run sprint("% :: () { } @%", IGNORE_INTERSECTION_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
 #insert #run sprint("% :: () { } @%", TERMINATE_RAY_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
@@ -890,20 +899,51 @@ HIT_OBJECT_INTRINSICS :: HitObjectIntrinsic.[
 // runs the callable shader at sbtIndex of the shader binding table. data is the address of a @callabledata variable, the callable shader gets it as its @callabledatain variable
 #insert #run sprint("% :: (sbtIndex: u32, data: *$T) { } @%", EXECUTE_CALLABLE_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
 
-// atomics on a pointer to buffer memory or to a workgroup variable. they return the value that was there before. the bodies are the cpu implementations (see cpu.jai)
+// how an atomic orders the other reads and writes of the invocation, the ordering bits of spirv's memory semantics. it has to be a constant.
+// Relaxed: only the atomic itself is atomic, nothing is ordered around it.
+// Acquire: the reads and writes after the atomic cant happen before it. not on a store.
+// Release: the reads and writes before the atomic cant happen after it. not on a load.
+// AcquireRelease: both. not on a load or a store.
+// when it is not Relaxed the compiler adds the memory it orders: buffer, workgroup and image memory.
+MemorySemantics :: enum u32 {
+   Relaxed;
+   Acquire;
+   Release;
+   AcquireRelease;
+}
+
+// atomics on a pointer to buffer memory or to a workgroup variable (integers, and f32 f64 for load store add min max exchange). they return the value that was there before.
+// the scope is the device for buffer memory and the workgroup for workgroup variables. the bodies are the cpu implementations (see cpu.jai), they ignore semantics
 #insert #run -> string {
    builder: String_Builder;
 
    TYPES :: string.["s32", "u32", "s64", "u64"];
    FUNCTIONS :: string.[ATOMIC_ADD_FUNCTION_NAME, ATOMIC_MIN_FUNCTION_NAME, ATOMIC_MAX_FUNCTION_NAME, ATOMIC_AND_FUNCTION_NAME, ATOMIC_OR_FUNCTION_NAME, ATOMIC_XOR_FUNCTION_NAME, ATOMIC_EXCHANGE_FUNCTION_NAME];
 
+   // reads and writes the value without a data race. they are on every type, floats too
+   ALL_TYPES :: string.["s32", "u32", "s64", "u64", "f32", "f64"];
+   for type: ALL_TYPES {
+      print_to_builder(*builder, "% :: (pointer: *%, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", ATOMIC_LOAD_FUNCTION_NAME, type, type, AtomicCpuBody(ATOMIC_LOAD_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
+      print_to_builder(*builder, "% :: (pointer: *%, value: %, semantics := MemorySemantics.Relaxed) { % } @%\n", ATOMIC_STORE_FUNCTION_NAME, type, type, AtomicCpuBody(ATOMIC_STORE_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
+   }
+
    for type: TYPES {
       for name: FUNCTIONS {
-         print_to_builder(*builder, "% :: (pointer: *%, value: %) -> % { % } @%\n", name, type, type, type, AtomicCpuBody(name), INTRINSIC_NOTE_NAME);
+         print_to_builder(*builder, "% :: (pointer: *%, value: %, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", name, type, type, type, AtomicCpuBody(name), INTRINSIC_NOTE_NAME);
       }
 
-      // stores value if the value at pointer is comparator
-      print_to_builder(*builder, "% :: (pointer: *%, comparator: %, value: %) -> % { % } @%\n", ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME, type, type, type, type, AtomicCpuBody(ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
+      // stores value if the value at pointer is comparator. semantics is for when it stores, when it doesnt it is semantics without Release
+      print_to_builder(*builder, "% :: (pointer: *%, comparator: %, value: %, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME, type, type, type, type, AtomicCpuBody(ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
+   }
+
+   // floats only have add, min, max (SPV_EXT_shader_atomic_float_add, SPV_EXT_shader_atomic_float_min_max) and exchange. there is no float compare exchange in spirv. load and store are declared above
+   FLOAT_TYPES :: string.["f32", "f64"];
+   FLOAT_FUNCTIONS :: string.[ATOMIC_ADD_FUNCTION_NAME, ATOMIC_MIN_FUNCTION_NAME, ATOMIC_MAX_FUNCTION_NAME, ATOMIC_EXCHANGE_FUNCTION_NAME];
+
+   for type: FLOAT_TYPES {
+      for name: FLOAT_FUNCTIONS {
+         print_to_builder(*builder, "% :: (pointer: *%, value: %, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", name, type, type, type, AtomicCpuBody(name), INTRINSIC_NOTE_NAME);
+      }
    }
 
    return builder_to_string(*builder);
@@ -998,12 +1038,16 @@ TRACE_RAY_FUNCTION_NAME                   :: "TraceRay";
 TLAS_PARAMETER_NAME                       :: "tlas";   // see GenerateTlasFromAddress
 BARRIER_FUNCTION_NAME                     :: "Barrier";                  // OpControlBarrier, like barrier() in glsl
 SUBGROUP_BARRIER_FUNCTION_NAME            :: "SubgroupBarrier";          // OpControlBarrier with subgroup scope, like subgroupBarrier() in glsl
+SUBGROUP_CLOCK_FUNCTION_NAME              :: "SubgroupClock";            // OpReadClockKHR with subgroup scope
+DEVICE_CLOCK_FUNCTION_NAME                :: "DeviceClock";              // OpReadClockKHR with device scope
 IGNORE_INTERSECTION_FUNCTION_NAME         :: "IgnoreIntersection";       // OpIgnoreIntersectionKHR, any hit shaders
 TERMINATE_RAY_FUNCTION_NAME               :: "TerminateRay";             // OpTerminateRayKHR, any hit shaders
 REPORT_INTERSECTION_FUNCTION_NAME         :: "ReportIntersection";       // OpReportIntersectionKHR, intersection shaders
 EXECUTE_CALLABLE_FUNCTION_NAME            :: "ExecuteCallable";          // OpExecuteCallableKHR
 DEBUG_PRINT_FUNCTION_NAME                 :: "DebugPrint";               // OpExtInst DebugPrintf of NonSemantic.DebugPrintf
 DISCARD_FUNCTION_NAME                     :: "discard";                  // OpDemoteToHelperInvocation, like discard in hlsl
+ATOMIC_LOAD_FUNCTION_NAME                 :: "AtomicLoad";
+ATOMIC_STORE_FUNCTION_NAME                :: "AtomicStore";
 ATOMIC_ADD_FUNCTION_NAME                  :: "AtomicAdd";
 ATOMIC_MIN_FUNCTION_NAME                  :: "AtomicMin";
 ATOMIC_MAX_FUNCTION_NAME                  :: "AtomicMax";
