@@ -131,13 +131,14 @@ ComponentwiseBody :: (expression: string, parameters: [] IntrinsicParameter, ret
 MathIntrinsicCpuBody :: (name: string, header: string) -> string {
    parameters, returnType := ParseHeader(header);
 
-   Componentwise :: (expression: string) -> string #expand {
-      return ComponentwiseBody(expression, `parameters, `returnType);
+   Componentwise :: (expression: string, caller := #scope_caller) -> string #expand {
+      return ComponentwiseBody(expression, caller.parameters, caller.returnType);
    }
 
    // "a.x * b.x + a.y * b.y..."
-   Sum :: (format: string) -> string #expand {
-      _, count := VectorShape(`parameters[0].type);
+   Sum :: (format: string, caller := #scope_caller) -> string #expand {
+      parameters := caller.parameters;
+      _, count := VectorShape(parameters[0].type);
       terms: [..] string;
       terms.allocator = temp;
       for 0..count - 1  array_add(*terms, tprint(format, VECTOR_COMPONENT_NAMES[it], VECTOR_COMPONENT_NAMES[it]));

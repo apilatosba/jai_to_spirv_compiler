@@ -3276,10 +3276,10 @@ TestForNested :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    }
 } @mesh @1_1_1 @1_1 @triangles
 
-TestMacroAssign :: (v: s32, w: f32 = 3) #expand {
-   `data.ints[0] = v;
-   `data.ints[1] = v;
-   `data.f = w;
+TestMacroAssign :: (v: s32, w: f32 = 3, caller := #scope_caller) #expand {
+   caller.data.ints[0] = v;
+   caller.data.ints[1] = v;
+   caller.data.f = w;
 }
 
 TestMacroWrapper :: (d: *TestData, x: s32) #expand {
@@ -3332,6 +3332,38 @@ TestMacroEarlyReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
       i += 1;
    }
    data.f += TestMacroZero();
+} @mesh @1_1_1 @1_1 @triangles
+
+// caller.x is x of the scope the macro is called from. it is x itself: a value, an lvalue, the base of an access chain, a constant...
+TestMacroCallerScope :: (caller := #scope_caller) #expand {
+   x := caller.count;
+   caller.count = x + 1;
+   caller.count += caller.N;
+   caller.data.v4.y = caller.data.f;
+   caller.data.ints[2] = caller.local.a + caller.arr[1];
+   caller.local.b = caller.data.floats[caller.count];
+   p := *caller.data.i;
+   p.* += 1;
+   TestMacroIncrement(*caller.count, 1);
+   caller.data.i += TestHelperPointer(caller.data);
+   for caller.arr  caller.count += it;
+   TestMacroInnerScope(caller);
+}
+
+// a scope can be passed on, the value is found from the scope of the outer macro (caller.value) and the one this is called from (inner.value)
+TestMacroInnerScope :: (outer: Scope, inner := #scope_caller) #expand {
+   outer.data.i += outer.count + inner.x;
+}
+
+TestMacroScopeAccess :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   N :: 4;
+   Local :: struct { a: s32; b: f32; }
+   local := Local.{ 1, 2 };
+   arr := s32.[1, 2, 3];
+   count: s32 = 0;
+   TestMacroCallerScope();
+   data.i = count;
+   data.f = local.b;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMacroIncrement :: (p: *s32, amount: s32) #expand {
@@ -4030,9 +4062,9 @@ TestDeferHelper :: (data: *TestData) -> s32 {
    return r;
 }
 
-TestDeferMacro :: (data: *TestData) #expand {
-   defer data.i += 1000;    // when the macro ends
-   `defer data.i += 2000;   // when the scope the macro is called from ends
+TestDeferMacro :: (data: *TestData, caller := #scope_caller) #expand {
+   defer data.i += 1000;                   // when the macro ends
+   defer,scope(caller) data.i += 2000;     // when the scope the macro is called from ends
    data.i += 1;
 }
 
@@ -4071,6 +4103,21 @@ TestDefer :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    data.i += x + y;
    if data.i > 100 return;
    data.i -= 1;
+} @mesh @1_1_1 @1_1 @triangles
+
+// defer,scope(caller) before the first return of a macro that returns early. it is reached whichever return is taken
+TestDeferMacroScopedEarlyReturn :: (data: *TestData, caller := #scope_caller) -> s32 #expand {
+   defer,scope(caller) data.i += 5;
+   if data.f > 1 return 7;
+   return 9;
+}
+
+TestDeferScopedEarlyReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   {
+      x := TestDeferMacroScopedEarlyReturn(data);
+      data.f = cast(f32) x;
+   }
+   data.i *= 3;
 } @mesh @1_1_1 @1_1 @triangles
 
 // a return from a ray tracing shader
@@ -4206,13 +4253,14 @@ TestPolymorphicAndInsert :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 TestRange :: struct { from: s32; to: s32; }
 
-for_expansion :: (r: TestRange, body: Code, flags: For_Flags) #expand {
+for_expansion :: (r: TestRange, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand {
    i := r.from;
    while i < r.to {
       defer i += 1;
-      `it := i;
-      `it_index := i - r.from;
-      #insert(break=break) body;
+      it := i;
+      it_index := i - r.from;
+      #scope_bind(iterators)(it, it_index);
+      #insert,scope(body_scope)(break=break) body;
    }
 }
 
@@ -5130,8 +5178,8 @@ TestTaskDeferWithCallThatCantEnd :: (data: *TestTaskData) {
    EmitMeshTasks(1, 1, 1);
 } @task @1
 
-TestTaskBacktickedDeferHelper :: (data: *TestTaskData) #expand {
-   `defer data.count = 1;
+TestTaskBacktickedDeferHelper :: (data: *TestTaskData, caller := #scope_caller) #expand {
+   defer,scope(caller) data.count = 1;
 }
 
 TestTaskBacktickedDeferScopeEnded :: (data: *TestTaskData) {
@@ -5381,14 +5429,56 @@ UnsupportedDeferInCalledProcedure :: (data: *TestTaskData) {
    UnsupportedDeferInHelperOfEmitMeshTasks(data);
 } @task @1
 
-UnsupportedBacktickedDeferHelper :: (data: *TestTaskData) #expand {
-   `defer data.count = 1;
+UnsupportedBacktickedDeferHelper :: (data: *TestTaskData, caller := #scope_caller) #expand {
+   defer,scope(caller) data.count = 1;
 }
 
 UnsupportedBacktickedDefer :: (data: *TestTaskData) {
    UnsupportedBacktickedDeferHelper(data);
    EmitMeshTasks(1, 1, 1);
 } @task @1
+
+// defer,scope(caller) is only supported in the top level of a macro
+UnsupportedScopedDeferInBlockHelper :: (data: *TestData, caller := #scope_caller) #expand {
+   if data.i > 0 {
+      defer,scope(caller) data.i = 1;
+   }
+}
+
+UnsupportedScopedDeferInBlock :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   UnsupportedScopedDeferInBlockHelper(data);
+} @mesh @1_1_1 @1_1 @triangles
+
+// a defer,scope(caller) after a return of the macro only runs if the macro didnt return before it. when the scope of the caller ends that isnt known anymore
+UnsupportedScopedDeferAfterReturnHelper :: (data: *TestData, caller := #scope_caller) #expand {
+   if data.i > 0 return;
+   defer,scope(caller) data.i = 1;
+}
+
+UnsupportedScopedDeferAfterReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   UnsupportedScopedDeferAfterReturnHelper(data);
+} @mesh @1_1_1 @1_1 @triangles
+
+// the scope is only known when it is the caller of the macro the defer is in, not a scope that is passed on (here the caller of the outer macro)
+UnsupportedScopedDeferPassedScopeInner :: (data: *TestData, outer: Scope) #expand {
+   defer,scope(outer) data.i = 1;
+}
+
+UnsupportedScopedDeferPassedScopeOuter :: (data: *TestData, caller := #scope_caller) #expand {
+   UnsupportedScopedDeferPassedScopeInner(data, caller);
+}
+
+UnsupportedScopedDeferPassedScope :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   UnsupportedScopedDeferPassedScopeOuter(data);
+} @mesh @1_1_1 @1_1 @triangles
+
+// outside of a macro, the defer would be for an outer scope of the procedure
+UnsupportedScopedDeferOutsideOfMacro :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   x := data.i;
+   if x > 5 {
+      defer,scope(#scope_ident(x)) data.i = 1;
+   }
+} @mesh @1_1_1 @1_1 @triangles
 
 // the deferred EmitMeshTasks runs first, the other defer would still be pending
 UnsupportedDeferredEmitMeshTasksBeforeDefer :: (data: *TestTaskData) {
