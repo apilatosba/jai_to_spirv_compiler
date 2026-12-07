@@ -70,7 +70,7 @@ RgenShader :: (data: *RgenData) {
 
    pixelCoordinates := s32x2.{xx launchid.x, xx launchid.y};
    dimensions := f32x2.{xx launchsize.x, xx launchsize.y};
-   uv := (cast,force(f32x2, pixelCoordinates) + f32x2.{0.5, 0.5}) / dimensions;
+   uv := (vectorcast(f32x2, pixelCoordinates) + f32x2.{0.5, 0.5}) / dimensions;
    d := uv * f32x2.{2, 2} - f32x2.{1, 1}; // :broadcast
    origin := f32x3.{0,0,-2};
    direction := normalize(f32x3.{d.x, d.y, 1});
@@ -2393,8 +2393,8 @@ TestIntegerCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 TestIntToFloatCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    a := cast(f32) data.i;
    b := cast(f32) data.u;
-   v := cast,force(f32x2) s32x2.{1, 2};
-   w := cast,force(f32x3) u32x3.{1, 2, 3};
+   v := vectorcast(f32x2, s32x2.{1, 2});
+   w := vectorcast(f32x3, u32x3.{1, 2, 3});
    data.f = a + b;
    data.v2 = v;
    data.v3 = w;
@@ -2402,8 +2402,18 @@ TestIntToFloatCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 TestVectorIntegerCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    a := s32x3.{-1, 2, 3};
-   b := cast,force(u32x3) a;
-   d := cast,force(s32x4) u32x4.{1, 2, 3, 4};
+   b := asuint(a);
+   d := asint(u32x4.{1, 2, 3, 4});
+} @mesh @1_1_1 @1_1 @triangles
+
+// a vector cant be cast (see UnsupportedVectorCast): vectorcast converts each component, asfloat, asint, asuint reinterpret the bits
+TestVectorConversions :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   i := s32x2.{ data.i, 0x3F80_0000 };
+   data.v2 = asfloat(i);                                // OpBitcast: .{ bits of data.i, 1.0 }
+   data.v2 += vectorcast(f32x2, i);                     // OpConvertSToF
+   data.u = vectorcast(u32x3, data.v3).y;               // OpConvertFToU
+   n := vectorcast(s16x3, s32x3.{ data.i, 70000, -1 }); // OpSConvert (wraps)
+   data.i = n.y;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBuiltinIds :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
@@ -3096,13 +3106,56 @@ TestShifts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    data.u = data.u << amount;
 } @mesh @1_1_1 @1_1 @triangles
 
+// like jai: a shift by the bit size or more is 0 (or all sign bits for >> of a signed value), so a shift by a variable is checked (unless it is ,small).
+// >>,logical is a logical shift of a signed value. a constant is folded the same way.
+TestShiftSemantics :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   data.i = data.i >>,logical 1;
+   data.i = data.i >> data.u;
+   data.i = data.i >>,logical data.u;
+   data.u = data.u <<,small data.u;
+   data.i <<= data.i;
+   NEGATIVE : s32 : -8;
+   data.i = NEGATIVE >>,logical 1;   // 0x7FFF_FFFC
+   data.i = NEGATIVE >> 40;          // -1
+   ONE : u32 : 1;
+   data.u = ONE << 40;               // 0
+} @mesh @1_1_1 @1_1 @triangles
+
+// two buffer pointers can point to the same memory, like in jai: the variables are AliasedPointer, so b.value is read after a.value is written
+TestBufferPointerAliasing :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   a := data.inner;
+   b := data.inner;
+   a.value = 1;
+   data.f = b.value;
+} @mesh @1_1_1 @1_1 @triangles
+
+TestBump :: (data: *TestData) -> s32 {
+   data.i += 1;
+   return data.i;
+}
+
+TestPair :: struct { a: s32; b: s32; }
+
+// like jai, the left side of an assignment (its address, and its value for +=) is evaluated before the right side, and the values of a struct literal in the order they are written
+TestEvaluationOrder :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   data.ints[TestBump(data)] = TestBump(data);
+   data.ints[TestBump(data)] += TestBump(data);
+   pair := TestPair.{ b = TestBump(data), a = TestBump(data) };
+   data.u = xx (pair.a - pair.b);
+} @mesh @1_1_1 @1_1 @triangles
+
+// named return values are stored in the outputs they name (a is location 0), and evaluated in the order of the outputs
+TestFragmentNamedReturns :: (v: TestOut, p: TestPrim, data: *TestData) -> a: f32x4, b: f32x4 {
+   return b = f32x4.{ 1, 1, 1, 1 }, a = f32x4.{ v.uv.x, 2, 2, 2 };
+} @fragment
+
 TestFloatToIntCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    data.i = cast(s32) data.f;
    data.u = cast(u32) data.f;
    a := cast(s64) data.f;
    b := cast(u64) data.f;
    data.bytes[0] = cast(u8) data.f;
-   v := cast,force(s32x3) data.v3;
+   v := vectorcast(s32x3, data.v3);
 } @mesh @1_1_1 @1_1 @triangles
 
 TestTextureLodLiteral :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
@@ -4277,6 +4330,84 @@ TestForExpansion :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    data.i = l.a;
 } @mesh @1_1_1 @1_1 @triangles
 
+// a return in the body of a for loop that has a for_expansion returns from the procedure, not from the for_expansion: data.f = 1 doesnt run if it returns
+TestForExpansionReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   defer data.u = 2;
+   for TestRange.{ 0, 4 } {
+      if it == data.i  return;
+   }
+   data.f = 1;
+} @mesh @1_1_1 @1_1 @triangles
+
+TestReturnFromMacroLoop :: (data: *TestData) -> s32 #expand {
+   defer data.u = 3;
+   for TestRange.{ 0, 4 } {
+      if it == data.i  return 20;   // returns from the macro (the loop is written in it)
+   }
+   #insert #code { if data.ints[1] > 0  return 10; };   // so does code written in the macro
+   return 30;
+}
+
+// the returns of the body of a for loop and of code inserted in a macro return from the macro they are written in
+TestMacroReturnFromInsertedCode :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   data.i = TestReturnFromMacroLoop(data);
+   data.f = 1;
+} @mesh @1_1_1 @1_1 @triangles
+
+TestInsertCode :: (data: *TestData, body: Code) #expand {
+   #insert body;
+   data.i = 1;
+}
+
+TestPassCode :: (data: *TestData, body: Code) #expand {
+   TestInsertCode(data, body);
+   data.ints[1] = 1;
+}
+
+// code written in the procedure returns from the procedure, even if it is given through more than one macro
+TestInsertedCodeReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   TestPassCode(data, #code { if data.ints[2] > 0  return; });
+   data.f = 1;
+} @mesh @1_1_1 @1_1 @triangles
+
+// the defers of inserted code run at the end of the insert, like a block: data.i = 2, then data.i = 1
+TestInsertDefer :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   TestInsertCode(data, #code { defer data.i = 2; data.ints[1] = 3; });
+} @mesh @1_1_1 @1_1 @triangles
+
+TestInvokerReturnMacro :: (data: *TestData) #expand {
+   defer data.u = 4;
+   if data.i > 0  return,invoker;
+   data.i = 7;
+}
+
+// return,invoker returns from the procedure (after the defers of the macro): data.f = 1 doesnt run if it returns
+TestReturnInvoker :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   TestInvokerReturnMacro(data);
+   data.f = 1;
+} @mesh @1_1_1 @1_1 @triangles
+
+TestScopeMacro :: (data: *TestData) -> Scope #expand {
+   x := data.i;
+   data.ints[1] = 5;
+   s :: #scope_make(#scope_parent());
+   #scope_bind(s)(x);
+   return,macro_constant s;
+}
+
+TestConstantMacro :: (data: *TestData) -> s32 #expand {
+   data.ints[2] = 6;
+   return,macro_constant 3;
+}
+
+// using a scope a macro returns (the macro runs there) and a constant a macro returns (the macro runs where the constant is declared, once)
+TestMacroConstant :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using TestScopeMacro(data);
+   data.u = xx x;
+   c :: TestConstantMacro(data);
+   data.i = c + c;
+} @mesh @1_1_1 @1_1 @triangles
+
 TEST_TABLE        :: s32.[1, 2, 3, 4];
 TEST_VECTOR_TABLE :: f32x2.[.{ 1, 2 }, .{ 3, 4 }];
 TEST_INNER_TABLE  :: TestInner.[.{ 1, .{ 1, 2, 3 } }, .{ 2, .{ 4, 5, 6 } }];
@@ -5274,7 +5405,42 @@ UnsupportedUsingParameter :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 UnsupportedPointerToLocalAndBufferPassed :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    local: TestInner;
    TestTouchInner(*local);
-   TestTouchInner(*data.inner);
+   TestTouchInner(data.inner);
+} @mesh @1_1_1 @1_1 @triangles
+
+UnsupportedSetBoth :: (inner: *TestInner, value: *f32) { inner.value = 1; value.* += inner.value; }
+
+// spirv assumes that two pointers given to a procedure dont point to the same memory (the jai compiler would read value after inner.value was written).
+// the backend only allows pointer arguments that point to different variables
+UnsupportedAliasingPointerArguments :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   local: TestInner;
+   UnsupportedSetBoth(*local, *local.value);
+   data.f = local.value;
+} @mesh @1_1_1 @1_1 @triangles
+
+UnsupportedPassCodeHelper :: (data: *TestData) #expand {
+   TestInsertCode(data, #code { if data.i > 0  return; });
+}
+
+// jai returns from the procedure here, not from the macro the code is written in. the backend only knows where the return goes in the measured cases
+UnsupportedReturnInCodeFromMacro :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   UnsupportedPassCodeHelper(data);
+   data.f = 1;
+} @mesh @1_1_1 @1_1 @triangles
+
+UnsupportedUsingCallHelper :: (data: *TestData) -> *TestInner { data.i += 1; return data.inner; }
+
+// the call would have to be evaluated once and stored, the backend evaluates the expression of a using at every use
+UnsupportedUsingCall :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using UnsupportedUsingCallHelper(data);
+   value = 1;
+   data.f = value;
+} @mesh @1_1_1 @1_1 @triangles
+
+// the vectors are structs for jai, cast,force reinterprets the bits of a struct but converts the value of a scalar, and what it will mean for real vector types isnt known.
+// use vectorcast(f32x2, v) to convert each component, or asfloat(v) to reinterpret the bits
+UnsupportedVectorCast :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   data.v2 = cast,force(f32x2) s32x2.{ data.i, 1 };
 } @mesh @1_1_1 @1_1 @triangles
 
 UnsupportedAddOne :: (x: *s32) { x.* += 1; }

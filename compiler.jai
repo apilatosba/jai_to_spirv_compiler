@@ -1762,6 +1762,10 @@ CompilationData :: struct {
    glslStd450:                               SSAId;
    macroExpansionCalls:                      [..] *Code_Procedure_Call;
    macroReturns:                             [..] MacroReturnData; // for macros that return from somewhere other than their last statement. see the macro case of .PROCEDURE_CALL
+   returnDepths:                             [..] int; // what a return in the code being generated returns from, see GetReturnDepth
+   forExpansionCalls:                        [..] *Code_Procedure_Call; // the calls of for_expansion we are in, see GetInsertReturnDepth
+   aliasedPointerDeclarations:               [..] SSAId; // the variables and parameters that hold buffer pointers, see NoteBufferPointerDeclaration
+   aliasedDeclarations:                      [..] SSAId; // the parameters that are buffer pointers
    rayPayloadVariableIdentifiers:            [..] Identifier;
    incomingRayPayloadVariableIdentifier:     Identifier;
    deferStack:                               [..] *Code_Defer;  // defers of the scopes we are in, the innermost last. see the .DEFER case of GenerateInstructions
@@ -2532,14 +2536,18 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
       SpvBuiltIn.SamplerHeapEXT
    );
 
-   // not necessary but voila. Restrict is already the default. if you wanted to alias you would have to type it here.
-   // it is restrict becasue __push_data__.meshData is basically a dead pointer, never used (except to initialize shader data pointer).
+   // the shader data pointer is assumed not to alias with the other buffer pointers (__push_data__.meshData is only used to initialize it).
+   // the GLSL450 memory model assumes no aliasing for an undecorated variable too, Restrict makes it explicit.
    WriteSingleInstruction(
       *b,
       .Decorate,
       GetSSAId(*data, data.shaderDataPointerVariableIdentifier),
       SpvDecoration.RestrictPointer
    );
+
+   // every other buffer pointer may point to the same memory as another one, like in jai (see NoteBufferPointerDeclaration)
+   for data.aliasedPointerDeclarations  WriteSingleInstruction(*b, .Decorate, it, SpvDecoration.AliasedPointer);
+   for data.aliasedDeclarations         WriteSingleInstruction(*b, .Decorate, it, SpvDecoration.Aliased);
 
    if (type == .Fragment) {
       for data.fragmentOutputIdentifiers {
@@ -6845,6 +6853,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
                      GetSSAId(data, identifier),
                      storageClass
                   );
+                  NoteBufferPointerDeclaration(data, GetSSAId(data, identifier), pointerTypeIdentifier._type);
 
                   return;
                }
@@ -7310,6 +7319,7 @@ GenerateFunctions :: (data: *CompilationData, body: *Code_Procedure_Body, b: *Bu
             GetSSAId(data, .{ type = ._Type, _type = spirvType }),
             variableSSAId
          );
+         NoteBufferPointerDeclaration(data, variableSSAId, spirvType, isParameter = true);
 
          // a pointer to a local (workgroup...) variable is not in a variable, the procedure uses it directly (see BindPointerArguments)
          if (table_contains(*data.pointerParameters, it))  table_set(*data.pointerValues, it, .{ ssaId = variableSSAId, spirvType = spirvType });
@@ -7434,7 +7444,8 @@ GenerateInstructionsData :: struct {
 // otherwise it is not fine you must care too. this is what the assertion does.
 //
 // the macros read the variables of the caller into locals first (additionalData := caller.additionalData; additionalData.x) instead of caller.additionalData.x.
-// in jai beta 0.3.001 a member of a variable reached through a scope is read at the wrong offset (caller.v.x gives the first member of v).
+// that was a workaround for jai beta 0.3.001, where a member of a variable reached through a scope was read at the wrong offset (caller.v.x gave the first member of v).
+// it is fixed in 0.3.002, caller.v.x can be used now.
 //
 RETURN :: (ssaId: SSAId, ssaIdSpirvType: *Type_Info, caller := #scope_caller) #expand {
    additionalData := caller.additionalData;
@@ -7572,9 +7583,10 @@ GenerateInstructions :: (data: *CompilationData, node: *Code_Node, general_: *Bu
          return 0;
 
       // the members are accessed through the expression where they are used (see GetUsingAccess). using x: T; declares x.
+      // using Macro(); where the macro returns a scope: the macro is expanded here, the names in the scope are its variables.
       case .USING;
          cu := cast(*Code_Using) node;
-         if (cu.expression.kind == .DECLARATION) GenerateInstructions(data, cu.expression, general, function, currentFunction);
+         if (cu.expression.kind == .DECLARATION || IsMacroCall(cu.expression)) GenerateInstructions(data, cu.expression, general, function, currentFunction);
          return 0;
 
       // the compiler gives the code that is inserted. it is not a scope, the declarations in it are in the enclosing scope.
@@ -7738,8 +7750,20 @@ GenerateDirectiveInsert :: (data: *CompilationData, node: *Code_Node, general: *
    assert(IsPlainLoopControl(cdi.break_replacement, .BREAK) && IsPlainLoopControl(cdi.continue_replacement, .CONTINUE) && cdi.remove_replacement == null,
           "#insert with break, continue or remove replaced by something other than break or continue is not supported. loc: %", GetLocationString(node));
 
+   // a return in the inserted code returns from where the code was written (see GetInsertReturnDepth)
+   array_add(*data.returnDepths, GetInsertReturnDepth(data, cdi.expression));
+   defer data.returnDepths.count -= 1;
+
+   // the declarations of the inserted code are in the enclosing scope, but its defers run at the end of the insert (like jai)
    if (cdi.expansion.kind == .BLOCK) {
-      for (cast(*Code_Block) cdi.expansion).statements  GenerateInstructions(data, it, general, function, currentFunction);
+      deferBase := data.deferStack.count;
+      for (cast(*Code_Block) cdi.expansion).statements {
+         if (!data.isBlockReachable) break; // see GenerateBlock
+         GenerateInstructions(data, it, general, function, currentFunction);
+      }
+
+      if (data.isBlockReachable) GenerateDefers(data, deferBase, general, function, currentFunction);
+      data.deferStack.count = deferBase;
       return 0;
    }
 
@@ -7881,20 +7905,20 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
             array_add(*operands, GetSSAId(data, typeIdentifier));
             array_add(*operands, resultSSAId);
 
-            for memberExpressions {
-               shouldHaveBeenType := ConvertJaiTypeIfNecessary(GetStructMembers(tis)[it_index].type, GetStructMembers(tis)[it_index].notes);
+            // like jai, the values are evaluated in the order they are written: .{ b = F(), a = G() } calls F first. then the default values of the members that are not given.
+            values := NewArray(memberExpressions.count, SSAId,, temp);
+            for memberIndex: GetStructLiteralEvaluationOrder(cl, memberExpressions) {
+               expression := memberExpressions[memberIndex];
+               shouldHaveBeenType := ConvertJaiTypeIfNecessary(GetStructMembers(tis)[memberIndex].type, GetStructMembers(tis)[memberIndex].notes);
 
-               argumentSSAId: SSAId;
-               if (it == null) {
-                  argumentSSAId = GetSSAId(data, GetDefaultValueIdentifier(data, general, function, currentFunction, shouldHaveBeenType));
+               if (expression == null) {
+                  values[memberIndex] = GetSSAId(data, GetDefaultValueIdentifier(data, general, function, currentFunction, shouldHaveBeenType));
                } else {
-                  argumentNodeType := GetNodeType(it);
-
-                  argumentSSAId = GenerateInstructions(data, it, general, function, currentFunction, .{ spirvShouldHaveBeenType = shouldHaveBeenType });
+                  values[memberIndex] = GenerateInstructions(data, expression, general, function, currentFunction, .{ spirvShouldHaveBeenType = shouldHaveBeenType });
                }
-
-               array_add(*operands, ac(argumentSSAId));
             }
+
+            for values  array_add(*operands, ac(it));
 
             WriteSingleInstructionIfReachable(
                function,
@@ -8023,8 +8047,12 @@ GenerateIdent :: (data: *CompilationData, node: *Code_Node, general: *BuilderTyp
    if (declaration.flags & .IS_CONSTANT) {
       // numbers are handled at the start of this function (see EvaluateConstant). this is for struct literals, which are OpConstantComposite if all of their members are constants,
       // and for constants that this compiler cant evaluate (vector arithmetic for example), their instructions are generated where they are used.
+      // X :: Macro(); the macro is expanded where X is declared, not where it is used
+      valueNode := declaration.expression;
+      if (IsMacroCall(valueNode)) valueNode = GetMacroConstantValue(cast(*Code_Procedure_Call) valueNode);
+
       identifier: Identifier;
-      identifierSSAId := GenerateInstructions(data, declaration.expression, general, function, currentFunction, .{ spirvShouldHaveBeenType = declaration.type }, identifierOut = *identifier);
+      identifierSSAId := GenerateInstructions(data, valueNode, general, function, currentFunction, .{ spirvShouldHaveBeenType = declaration.type }, identifierOut = *identifier);
 
       if (identifierOut != null) identifierOut.* = identifier;
       RETURN(identifierSSAId, declaration.type);
@@ -8461,16 +8489,19 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
          leftType := GetNodeType(cbo.left);
          rightType := GetNodeType(cbo.right);
 
+         // like jai, the left side (its address and its value) is evaluated before the right side: in a[F()] += G(); F is called first, and G doesnt change the value that is added to
+
          // p += n, p -= n (see OffsetPointer)
          if (leftType.type == TYPE_INFO_POINTER_TAG) {
             assert(cbo.operator_type == .PLUS_ASSIGN || cbo.operator_type == .MINUS_ASSIGN, "loc: %", GetLocationString(node));
-            offsetSSAId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = cast(*Type_Info) u64 });
 
             pointerLValueSSAId: SSAId = U32_MAX;
             pointerLValueSpirvType: *Type_Info;
             pointerSpirvType: *Type_Info;
             pointerSSAId := GenerateInstructions(data, cbo.left, general, function, currentFunction, lValueOut = *pointerLValueSSAId, spirvType = *pointerSpirvType, lValueOutSpirvType = *pointerLValueSpirvType);
             assert(pointerSpirvType != null && pointerSpirvType.type == TYPE_INFO_POINTER_TAG, "loc: %", GetLocationString(node));
+
+            offsetSSAId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = cast(*Type_Info) u64 });
 
             resultSSAId := OffsetPointer(data, function, pointerSSAId, cast(*TypeInfoPointer) pointerSpirvType, offsetSSAId, cbo.operator_type == .MINUS_ASSIGN, node);
 
@@ -8485,11 +8516,13 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
          // the right side has the type of the left side, except "vector op= scalar" where it is the component type of the vector (it is broadcast)
          _, broadcastRightType := GetArithmeticOperandTypes(leftType, rightType, operatorType);
          rightShouldHaveBeenType := ifx broadcastRightType != rightType then broadcastRightType else leftType;
-         rightId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = rightShouldHaveBeenType });
 
          leftLValueSSAId: SSAId = U32_MAX;
          leftLValueSpirvType: *Type_Info;
          leftRValueSSAId := GenerateInstructions(data, cbo.left, general, function, currentFunction, lValueOut = *leftLValueSSAId, lValueOutSpirvType = *leftLValueSpirvType);
+
+         rightId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = rightShouldHaveBeenType });
+
          assert(leftLValueSSAId != U32_MAX, "lvalue was not set");
          assert(leftLValueSpirvType != null);
          assert(leftLValueSpirvType.type == TYPE_INFO_POINTER_TAG);
@@ -8530,10 +8563,12 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
 
          leftType := GetNodeType(cbo.left);
 
-         rightId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = leftType });
-
+         // like jai, the address is evaluated before the value: in a[F()] = G(); F is called first
          leftIdSpirvType: *Type_Info;
          leftId := GenerateInstructions(data, cbo.left, general, function, currentFunction, .{ isLValue = true }, spirvType = *leftIdSpirvType);
+
+         rightId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = leftType });
+
          assert(leftIdSpirvType != null, "loc: %:%", node.l0, node.c0);
          assert(leftIdSpirvType.type == TYPE_INFO_POINTER_TAG);
 
@@ -8574,8 +8609,13 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
       array_add(*data.macroExpansionCalls, cpc);
       defer data.macroExpansionCalls.count -= 1;
 
+      // a return in the expansion returns from this macro (code inserted into it can return from somewhere else, see GetInsertReturnDepth)
+      array_add(*data.returnDepths, data.macroExpansionCalls.count);
+      defer data.returnDepths.count -= 1;
+
+      // a macro that returns a scope (return,macro_constant scope;) doesnt return a value, the scope is only known at compile time (see the .USING case)
       returnTypeIdentifier := GetReturnTypeIdentifier(xx header.type);
-      returnsValue := returnTypeIdentifier.type != .Void;
+      returnsValue := returnTypeIdentifier.type != .Void && returnTypeIdentifier._type.type != .SCOPE;
       returnType := ifx returnsValue then returnTypeIdentifier._type else null;
 
       // the expansion is a scope. its defers run when it ends, the `defers when the scope the macro is called from ends.
@@ -8628,6 +8668,7 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
             resultVariableSSAId,
             storageClass
          );
+         NoteBufferPointerDeclaration(data, resultVariableSSAId, GetPointerType(resultVariableType, storageClass));
       }
 
       headerLabelSSAId := GetNextSSAId(data);
@@ -8639,7 +8680,7 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
       loopData: LoopData = .{ mergeLabelSSAId = mergeLabelSSAId, continueLabelSSAId = continueLabelSSAId, deferBase = data.deferStack.count, isMacro = true };
       array_add(*data.loopStack, *loopData);
 
-      array_add(*data.macroReturns, .{ resultVariableSSAId = resultVariableSSAId, resultType = resultVariableType, loopIndex = data.loopStack.count - 1 });
+      array_add(*data.macroReturns, .{ depth = data.macroExpansionCalls.count, resultVariableSSAId = resultVariableSSAId, resultType = resultVariableType, loopIndex = data.loopStack.count - 1 });
       defer data.macroReturns.count -= 1;
 
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, headerLabelSSAId);
@@ -8754,6 +8795,24 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
    }
 
    if identifierName == {
+      // vectorcast(T, v): each component converted (the conversion of cast for scalars). T is the return type
+      case VECTOR_CAST_NAME; {
+         // T is baked into the instance, v is the only argument
+         assert(arguments.count == 1, "loc: %", GetLocationString(node));
+         valueSpirvType: *Type_Info;
+         valueSSAId := GenerateInstructions(data, arguments[0], general, function, currentFunction, spirvType = *valueSpirvType);
+         assert(valueSpirvType != null, "loc: %", GetLocationString(node));
+
+         castTo := (cast(*Type_Info_Procedure) header.type).return_types[0];
+         toInfo, toIsNumeric := GetNumericInfo(castTo);
+         fromInfo, fromIsNumeric := GetNumericInfo(valueSpirvType);
+         assert(toIsNumeric && fromIsNumeric && toInfo.components > 1 && toInfo.components == fromInfo.components && toInfo.kind != .Bool && fromInfo.kind != .Bool, "% converts a vector of integers or floats to one with the same number of components. from: %, to: %, loc: %", VECTOR_CAST_NAME, TypeName(valueSpirvType), TypeName(castTo), GetLocationString(node));
+
+         resultSpirvType: *Type_Info;
+         resultSSAId := DoCast(data, function, castTo, valueSpirvType, valueSSAId, node, spirvType = *resultSpirvType);
+         RETURN(resultSSAId, resultSpirvType);
+      }
+
       case SET_MESH_OUTPUTS_NAME; {
          vertexCountExpression := arguments[0];
          primitiveCountExpression := arguments[1];
@@ -9063,6 +9122,7 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
 
    // the arguments in the order of the parameters, the compiler puts named arguments in their place and fills in the default values
    assert(cpc.arguments_sorted.count == header.arguments.count, "varargs are not supported. loc: %", GetLocationString(node));
+   AssertPointerArgumentsDontAlias(data, cpc, header);
    for argumentNode: cpc.arguments_sorted {
       if (table_contains(*data.arrayParameters, header.arguments[it_index])) continue; // the procedure uses the array variable (see BindArrayArguments)
       argumentType := GetNodeType(header.arguments[it_index]);
@@ -9091,6 +9151,7 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
             parameterVariableSSAId,
             storageClass
          );
+         NoteBufferPointerDeclaration(data, parameterVariableSSAId, spirvType);
 
          WriteSingleInstructionIfReachable(
             function,
@@ -9265,6 +9326,7 @@ GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, 
          resultVariableSSAId,
          storageClass
       );
+      NoteBufferPointerDeclaration(data, resultVariableSSAId, GetPointerType(variableType, storageClass));
 
       conditionSSAId := GenerateInstructions(data, ci.condition, general, function, currentFunction, .{ spirvShouldHaveBeenType = cast(*Type_Info) bool });
 
@@ -9359,10 +9421,19 @@ GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, 
 
 GenerateReturn :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData, lValueOut: *SSAId, spirvType: **Type_Info, lValueOutSpirvType: **Type_Info, identifierOut: *Identifier) -> SSAId {
    cr := cast(*Code_Return) node;
+   // return,macro_constant is the only return of its macro. it is the last statement of the expansion, which is inlined (see the macro case of .PROCEDURE_CALL).
+   // it is here if the macro is expanded as one that can return early: it calls a macro with code that has a return
+   assert(!(cr.return_flags & .MACRO_CONSTANT), "return,macro_constant in a macro that gives code with a return to another macro is not supported. loc: %", GetLocationString(node));
 
-   // return from a macro that has an early return. see the macro case of .PROCEDURE_CALL
-   if (data.macroReturns.count > 0) {
-      macroReturn := data.macroReturns[data.macroReturns.count - 1];
+   //
+   // the return is from a macro (depth > 0) or from the procedure (depth 0), see GetReturnDepth.
+   // a return from a macro is a break out of the loop its expansion is put in (see the macro case of .PROCEDURE_CALL). the loops and macros between are exited too (see GenerateLoopExit).
+   //
+   depth := GetReturnDepth(data, cr);
+   if (depth > 0) {
+      macroReturn: *MacroReturnData;
+      for * data.macroReturns  if (it.depth == depth) macroReturn = it;
+      assert(macroReturn != null, "this return is from a macro that is not expanded as one that can return early (the return is in code given to another macro, or inserted with a string or a constant). loc: %", GetLocationString(node));
 
       if (macroReturn.resultVariableSSAId != 0) {
          assert(cr.arguments_unsorted.count == 1, "loc: %", GetLocationString(node));
@@ -9370,11 +9441,13 @@ GenerateReturn :: (data: *CompilationData, node: *Code_Node, general: *BuilderTy
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, macroReturn.resultVariableSSAId, valueSSAId);
       }
 
-      // the defers of the macro run after the value is evaluated
-      GenerateDefers(data, data.macroDeferBases[data.macroDeferBases.count - 1], general, function, currentFunction);
+      // the defers of the macro (and of the macros inside it) run after the value is evaluated
+      GenerateDefers(data, data.macroDeferBases[depth - 1], general, function, currentFunction);
       GenerateLoopExit(data, macroReturn.loopIndex, false, general, function);
       return 543543;
    }
+
+   // a return from the procedure. if it is inside macros, all of their defers run (they are in deferStack)
 
    if (currentFunction == data.entryFunction) {
       // the return values are evaluated before the defers run
@@ -9399,10 +9472,11 @@ GenerateReturn :: (data: *CompilationData, node: *Code_Node, general: *BuilderTy
             WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Return);
 
          case .Fragment;
-            assert(cr.arguments_unsorted.count == data.fragmentOutputIdentifiers.count, "cr.arguments_unsorted.count: %, data.fragmentOutputIdentifiers.count: %", cr.arguments_unsorted.count, data.fragmentOutputIdentifiers.count);
+            // the values in the order of the outputs (return b = x, a = y; is in the order of the source in arguments_unsorted). jai evaluates them in that order too.
+            assert(cr.arguments_sorted.count == data.fragmentOutputIdentifiers.count, "cr.arguments_sorted.count: %, data.fragmentOutputIdentifiers.count: %", cr.arguments_sorted.count, data.fragmentOutputIdentifiers.count);
 
-            for cr.arguments_unsorted {
-               ssaId := GenerateInstructions(data, it.expression, general, function, currentFunction);
+            for cr.arguments_sorted {
+               ssaId := GenerateInstructions(data, it, general, function, currentFunction);
                WriteSingleInstructionIfReachable(
                   function,
                   *data.isBlockReachable,
@@ -9465,6 +9539,8 @@ GenerateFor :: (data: *CompilationData, node: *Code_Node, general: *BuilderType,
 
    // a for_expansion, a macro
    if (cf.macro_expansion_procedure_call != null) {
+      array_add(*data.forExpansionCalls, cf.macro_expansion_procedure_call);
+      defer data.forExpansionCalls.count -= 1;
       GenerateInstructions(data, cf.macro_expansion_procedure_call, general, function, currentFunction);
       return 0;
    }
@@ -9640,7 +9716,11 @@ GenerateDeclaration :: (data: *CompilationData, node: *Code_Node, general: *Buil
 
    // a local constant (X :: 5, or a macro parameter whose argument is constant) doesnt need a variable.
    // identifiers that refer to it use its value directly. see the .IDENT case
-   if (cd.flags & .IS_CONSTANT) return 0;
+   // X :: Macro(); (the macro has a return,macro_constant) is constant, but jai expands the macro here: what it does happens here, once.
+   if (cd.flags & .IS_CONSTANT) {
+      if (IsMacroCall(cd.expression)) GenerateInstructions(data, cd.expression, general, function, currentFunction);
+      return 0;
+   }
 
    // a macro parameter that is given an array that cant be viewed is the array variable, identifiers that refer to it use the array (see BindArrayMacroParameter)
    if (table_contains(*data.arrayParameters, cd)) return 0;
@@ -9716,6 +9796,7 @@ GenerateDeclaration :: (data: *CompilationData, node: *Code_Node, general: *Buil
          .Variable,
          .. operands
       );
+      NoteBufferPointerDeclaration(data, variableSSAId, pointerTypeIdentifier._type);
    }
 
    if (identifierOut != null) identifierOut.* = variableIdentifier;
@@ -9742,6 +9823,12 @@ GenerateCast :: (data: *CompilationData, node: *Code_Node, general: *BuilderType
    }
 
    expressionSSAId := GenerateInstructions(data, cc.expression, general, function, currentFunction);
+
+   // the vectors are structs for jai, a cast between them is cast,force. for structs jai reinterprets the bits, for scalars cast,force converts the value,
+   // and what it will mean once vectors are real jai types isnt known. so a cast of a vector is an error: vectorcast converts each component, asuint, asint, asfloat reinterpret the bits.
+   if (IsNumericVector(castTo) || IsNumericVector(castFrom)) {
+      assert(false, "a cast of a vector is not supported (from % to %). use vectorcast(T, v) to convert each component, or asuint, asint, asfloat to reinterpret the bits. loc: %", TypeName(castFrom), TypeName(castTo), GetLocationString(node));
+   }
 
    resultSpirvType: *Type_Info;
    resultSSAId := DoCast(data, function, castTo, castFrom, expressionSSAId, node, spirvType = *resultSpirvType);
@@ -10463,6 +10550,9 @@ TypeName :: (type: *Type_Info) -> string {
 
       case .VARIANT;
          return (cast(*Type_Info_Variant) type).name;
+
+      case .STRUCT;
+         return (cast(*Type_Info_Struct) type).name;
    }
 
    return tprint("%", type);
@@ -10550,17 +10640,48 @@ DoBinaryArithmetic :: (data: *CompilationData, b: *BuilderType, leftType: *Type_
 
       if (spirvType != null) spirvType.* = leftType;
 
-      WriteSingleInstructionIfReachable(
-         b,
-         *data.isBlockReachable,
-         GetIntegerOpFromOperatorType(operatorType, ifx leftInfo.kind == .Signed then Signedness.Signed else .Unsigned),
-         GetSSAId(data, .{ type = ._Type, _type = leftType }),
-         resultSSAId,
-         leftId,
-         rightId
-      );
+      //
+      // like jai:
+      //    x >>,logical n    is a logical shift even if x is signed
+      //    a shift by the bit size of x or more (n is compared as unsigned, so a negative n too) is 0, or for >> of a signed x without ,logical it is x >> (size - 1) (all bits are the sign).
+      //                      in spirv the result of such a shift is undefined, so it is selected:  ifx n < size then x << n else 0
+      //    x <<,small n      says n is smaller than the size, it is not checked.
+      // the shift is not checked if n is a constant that is smaller than the size.
+      //
+      assert(node.kind == .BINARY_OPERATOR, "loc: %", GetLocationString(node));
+      cbo := cast(*Code_Binary_Operator) node;
+      isLogical := (cbo.flags & .SHIFT_MARKED_AS_LOGICAL) != 0;
+      isSmall := (cbo.flags & .SHIFT_MARKED_AS_SMALL) != 0;
+      signedness := ifx leftInfo.kind == .Signed && !isLogical then Signedness.Signed else .Unsigned;
+      leftTypeSSAId := GetSSAId(data, .{ type = ._Type, _type = leftType });
 
-      return resultSSAId;
+      WriteSingleInstructionIfReachable(b, *data.isBlockReachable, GetIntegerOpFromOperatorType(operatorType, signedness), leftTypeSSAId, resultSSAId, leftId, rightId);
+
+      amount, amountIsConstant := EvaluateConstant(data, cbo.right);
+      if (isSmall || (amountIsConstant && amount.kind == .Int && amount.bits < cast(u64) leftInfo.bitSize)) return resultSSAId;
+
+      // the constants in the type of the amount (OpULessThan wants operands of the same width), a vector of them if it is a vector
+      AmountConstant :: (value: int, caller := #scope_caller) -> SSAId #expand {
+         data, rightType, rightInfo := caller.data, caller.rightType, caller.rightInfo;
+         scalar: Identifier = .{ type = .IntLiteral, intLiteral = .{ unsigned = rightInfo.kind == .Unsigned, value._s64 = value, bitSize = rightInfo.bitSize } };
+         return GetSSAId(data, SplatConstant(scalar, rightType, rightInfo.components));
+      }
+
+      boolType := GetNumericType(.Bool, 0, leftInfo.components);
+      inRangeSSAId := GetNextSSAId(data);
+      WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .ULessThan, GetSSAId(data, .{ type = ._Type, _type = boolType }), inRangeSSAId, rightId, AmountConstant(leftInfo.bitSize));
+
+      outOfRangeSSAId: SSAId;
+      if (operatorType == .SHIFT_RIGHT && signedness == .Signed) {
+         outOfRangeSSAId = GetNextSSAId(data);
+         WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .ShiftRightArithmetic, leftTypeSSAId, outOfRangeSSAId, leftId, AmountConstant(leftInfo.bitSize - 1));
+      } else {
+         outOfRangeSSAId = GetSSAId(data, .{ type = .NullConstant, nullConstant = leftType });
+      }
+
+      selectedSSAId := GetNextSSAId(data);
+      WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .Select, leftTypeSSAId, selectedSSAId, inRangeSSAId, resultSSAId, outOfRangeSSAId);
+      return selectedSSAId;
    }
 
    if (CompareType(rightType, leftType)) {
@@ -10806,6 +10927,16 @@ DetermineUsingType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
    }
 
    DetermineCodeNodeTypes(data, base);
+
+   // using a scope (using Macro(); or using s;). the compiler resolves the names in it, they refer to the declarations bound in the scope
+   if (base.type != null && base.type.type == .SCOPE) {
+      TableAdd(*data.codeNodeTypes, node, cast(*Type_Info) void);
+      return cast(*Type_Info) void;
+   }
+
+   // the members are accessed through the expression where they are used (see GetUsingAccess), so it is evaluated there, every time.
+   // an expression that does something (a call) would be evaluated once by jai.
+   assert(!ContainsCall(base), "using an expression that has a call is not supported. declare a variable with its value and use that. loc: %", GetLocationString(node));
    array_add(*data.usingStack, base);
 
    TableAdd(*data.codeNodeTypes, node, cast(*Type_Info) void);
@@ -11225,6 +11356,7 @@ DetermineDeclarationType :: (data: *CompilationData, node: *Code_Node) -> *Type_
 
    // a declaration of a type (S :: struct {}), a procedure, code (the body of a for_expansion) or a scope (a macro parameter like caller := #scope_caller) is not a value
    if ((cd.flags & .IS_CONSTANT) && (cd.type.type == .TYPE || cd.type.type == .CODE || cd.type.type == .PROCEDURE || cd.type.type == .SCOPE)) {
+      if (IsMacroCall(cd.expression)) DetermineCodeNodeTypes(data, cd.expression); // s :: Macro(); the macro is expanded here (see GenerateDeclaration)
       TableAdd(*data.codeNodeTypes, node, cd.type);
       return cd.type;
    }
@@ -11724,7 +11856,8 @@ GenerateDefers :: (data: *CompilationData, downTo: int, general: *BuilderType, f
 
 // a top level statement of a macro expansion. returns false if it is a return, the caller handles it.
 GenerateMacroStatement :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header) -> bool {
-   if (node.kind == .RETURN) return false;
+   // return,invoker returns from the procedure, it is generated like any return in it (see GetReturnDepth)
+   if (node.kind == .RETURN && GetReturnDepth(data, cast(*Code_Return) node) != 0) return false;
 
    if (node.kind == .DEFER && ((cast(*Code_Defer) node).is_backticked || IsMacroCallerScope(data, (cast(*Code_Defer) node).scope_argument))) {
       // it goes under the defers of the macro so it runs after them, when the scope the macro is called from ends
@@ -11755,22 +11888,151 @@ IsMacroCallerScope :: (data: *CompilationData, scope: *Code_Node) -> bool {
    return argument.kind == .DIRECTIVE_GET_SCOPE && (cast(*Code_Directive_Get_Scope) argument).get_scope_type == .CALLER;
 }
 
+//
+// the GLSL450 memory model lets the driver assume that two variables (or parameters) dont hold buffer pointers to the same memory, unless they are decorated AliasedPointer.
+// in jai two pointers can point to the same memory (a := data.inner; b := data.inner;), so every variable that holds a buffer pointer is AliasedPointer,
+// and a parameter that is a buffer pointer is Aliased. only the shader data pointer is RestrictPointer.
+// pointerType is the type of the variable (a pointer to what it holds), or the type of the parameter.
+//
+NoteBufferPointerDeclaration :: (data: *CompilationData, ssaId: SSAId, pointerType: *Type_Info, isParameter := false) {
+   if (isParameter && IsBufferPointer(pointerType)) {
+      array_add(*data.aliasedDeclarations, ssaId);
+      return;
+   }
+
+   if (pointerType.type != TYPE_INFO_POINTER_TAG) return;
+   held := (cast(*TypeInfoPointer) pointerType).pointerTo;
+   while (held.type == .ARRAY && (cast(*Type_Info_Array) held).array_type == .FIXED)  held = (cast(*Type_Info_Array) held).element_type;
+   if (IsBufferPointer(held))  array_add(*data.aliasedPointerDeclarations, ssaId);
+}
+
+// a pointer that is stored as a value is a buffer pointer (a pointer to a local or workgroup variable cant be stored in spirv)
+IsBufferPointer :: (type: *Type_Info) -> bool {
+   type = UnwindVariantsAllTheWay(type);
+   if (type.type == .POINTER) return true;
+   return type.type == TYPE_INFO_POINTER_TAG && (cast(*TypeInfoPointer) type).storageClass == .PhysicalStorageBuffer;
+}
+
+//
+// what a return returns from: 0 is the procedure, n is the macro expansion data.macroExpansionCalls[n - 1].
+//    - a return in a macro returns from that macro
+//    - return,invoker (and the old `return) returns from the procedure, out of all the macros
+//    - a return in inserted code: see GetInsertReturnDepth
+//
+RETURN_DEPTH_UNKNOWN     :: -1;
+RETURN_DEPTH_UNSUPPORTED :: -2;
+
+GetReturnDepth :: (data: *CompilationData, cr: *Code_Return) -> int {
+   if (cr.return_flags & (.INVOKER | .IS_BACKTICKED)) return 0;
+   if (data.returnDepths.count == 0) return 0;
+
+   depth := data.returnDepths[data.returnDepths.count - 1];
+   assert(depth != RETURN_DEPTH_UNKNOWN, "a return in code inserted from a constant (or anything other than #code, a string or a Code parameter of the macro) is not supported, it isnt known what it returns from. loc: %", GetLocationString(cr));
+   assert(depth != RETURN_DEPTH_UNSUPPORTED, "a return in code that is written in a macro and given to another macro is not supported (jai returns from the procedure for a #code argument, from the macro for the body of a for loop that has a for_expansion. only the second is supported). loc: %", GetLocationString(cr));
+   return depth;
+}
+
+//
+// what a return in the code of an #insert returns from (see GetReturnDepth). like jai:
+//    code written in the procedure (a #code argument, the body of a for loop that has a for_expansion), given to macros:   the procedure
+//    code written in the macro that inserts it (#insert #code { ... }, #insert "..."):                                      the macro
+//    the body of a for loop written in a macro, inserted by its for_expansion:                                              the macro
+// the rest is RETURN_DEPTH_UNSUPPORTED (a #code argument written in a macro returns from the procedure in jai, but how it works isnt known well enough)
+// or RETURN_DEPTH_UNKNOWN (code that is a constant...)
+//
+GetInsertReturnDepth :: (data: *CompilationData, expression: *Code_Node) -> int {
+   current := data.macroExpansionCalls.count;
+   origin := GetInsertOriginDepth(data, expression);
+
+   if (origin == RETURN_DEPTH_UNKNOWN) return RETURN_DEPTH_UNKNOWN;
+   if (origin == current || origin == 0) return origin;
+   if (origin == current - 1 && array_find(data.forExpansionCalls, data.macroExpansionCalls[current - 1])) return origin;
+   return RETURN_DEPTH_UNSUPPORTED;
+}
+
+//
+// the macro expansion the code of an #insert was written in (0 is the procedure). RETURN_DEPTH_UNKNOWN if it isnt known.
+//    #insert #code { ... }      written here
+//    #insert body               body is a Code parameter of the macro: the argument of the call, which is written where the macro is called.
+//                               the argument can be a Code parameter of the macro that calls this one, then it is followed to where it is written.
+// the compiler copies the code for each parameter, the argument is found by the name of the parameter.
+//
+GetInsertOriginDepth :: (data: *CompilationData, expression: *Code_Node) -> int {
+   depth := data.macroExpansionCalls.count;
+   node := expression;
+
+   while true {
+      if (node.kind == .DIRECTIVE_CODE) return depth;
+      if (node.kind == .LITERAL && (cast(*Code_Literal) node).value_type == .STRING) return depth; // #insert "..."
+      if (node.kind != .IDENT || depth == 0) return RETURN_DEPTH_UNKNOWN;
+
+      declaration := (cast(*Code_Ident) node).resolved_declaration;
+      call := data.macroExpansionCalls[depth - 1];
+      if (declaration == null || !array_find(call.macro_expansion_block.statements, declaration)) return RETURN_DEPTH_UNKNOWN;
+
+      header := GetHeaderFromCodeProcedureCall(call);
+      if (header.arguments.count != call.arguments_sorted.count) return RETURN_DEPTH_UNKNOWN;
+
+      argument: *Code_Node;
+      for header.arguments  if (it.name == declaration.name) argument = call.arguments_sorted[it_index];
+      if (argument == null) return RETURN_DEPTH_UNKNOWN;
+
+      node = argument;
+      depth -= 1;
+   }
+
+   return RETURN_DEPTH_UNKNOWN;
+}
+
 IsMacroProcedure :: (header: *Code_Procedure_Header) -> bool {
    return (header.procedure_flags & .MACRO) != 0;
 }
 
+// a call that is expanded (Code_Procedure_Call is also the instantiation of a struct with parameters, which isnt)
+IsMacroCall :: (node: *Code_Node) -> bool {
+   if (node == null || node.kind != .PROCEDURE_CALL) return false;
+   cpc := cast(*Code_Procedure_Call) node;
+   return cpc.macro_expansion_block != null;
+}
+
+// true if evaluating the expression could do something (a call). anything that isnt a variable, a constant or an operator on them counts as one.
+ContainsCall :: (node: *Code_Node) -> bool {
+   if (node == null) return false;
+
+   if node.kind == {
+      case .IDENT;            return false;
+      case .LITERAL;          return false;
+      case .UNARY_OPERATOR;   return ContainsCall((cast(*Code_Unary_Operator) node).subexpression);
+      case .BINARY_OPERATOR;  return ContainsCall((cast(*Code_Binary_Operator) node).left) || ContainsCall((cast(*Code_Binary_Operator) node).right);
+      case .CAST;             return ContainsCall((cast(*Code_Cast) node).expression);
+   }
+
+   return true;
+}
+
+// x :: Macro(); where the macro has a return,macro_constant. the value is constant but the macro is expanded where the declaration is (see GenerateDeclaration).
+// the value is the expression of the return, it is a constant so it is generated without the rest of the expansion.
+GetMacroConstantValue :: (call: *Code_Procedure_Call) -> *Code_Node {
+   mr := GetMacroExpansionReturn(call.macro_expansion_block);
+   assert(mr != null && (mr.return_flags & .MACRO_CONSTANT) && mr.arguments_unsorted.count == 1, "loc: %", GetLocationString(call));
+   return mr.arguments_unsorted[0].expression;
+}
+
 MacroReturnData :: struct {
+   depth:                  int;        // the macro expansion, data.macroExpansionCalls[depth - 1]
    resultVariableSSAId:    SSAId;      // 0 if the macro doesnt return a value
    resultType:             *Type_Info; // type of the result variable
    loopIndex:              int;        // the loop the expansion is in (CompilationData.loopStack). a return is a break out of it
 }
 
-// true if the statement of a macro has a return in it (a return of the macro, the statements of a macro dont have procedures in them)
+// true if the statement of a macro has a return in it (a return of the macro, the statements of a macro dont have procedures in them).
+// inserted code can return from the macro too (see GetInsertReturnDepth). so can the body of a for loop that has a for_expansion, it is in the block of the Code_For.
 ContainsReturn :: (node: *Code_Node) -> bool {
    if (node == null) return false;
 
    if node.kind == {
       case .RETURN;  return true;
+      case .DIRECTIVE_INSERT;  return ContainsReturn((cast(*Code_Directive_Insert) node).expansion);
       case .BLOCK;
          for (cast(*Code_Block) node).statements  if ContainsReturn(it) return true;
       case .IF;
@@ -11881,7 +12143,10 @@ EvaluateConstant :: (data: *CompilationData, node: *Code_Node) -> ConstantValue,
          declaration := (cast(*Code_Ident) node).resolved_declaration;
          if (declaration == null || !(declaration.flags & .IS_CONSTANT) || declaration.expression == null) return .{}, false;
 
-         value, isConstant := EvaluateConstant(data, declaration.expression);
+         valueNode := declaration.expression;
+         if (IsMacroCall(valueNode)) valueNode = GetMacroConstantValue(cast(*Code_Procedure_Call) valueNode); // X :: Macro();
+
+         value, isConstant := EvaluateConstant(data, valueNode);
          if (!isConstant) return .{}, false;
          return ConvertConstant(value, declaration.type), true;
 
@@ -12015,8 +12280,17 @@ EvaluateConstant :: (data: *CompilationData, node: *Code_Node) -> ConstantValue,
             case #char "&";         result = INT(a & b);
             case #char "|";         result = INT(a | b);
             case #char "^";         result = INT(a ^ b);
+            // the value is sign extended to 64 bits, so >> of a signed value fills with the sign. a shift by 64 or more is 0 (or all sign bits) in jai, and a result that is wider than the type is cut by ConvertConstant.
+            // >>,logical shifts the bits of the type, not the sign extension.
             case .SHIFT_LEFT;       result = INT(a << b);
-            case .SHIFT_RIGHT;      result = INT(ifx signed then cast,no_check(u64) (sa >> b) else a >> b);
+            case .SHIFT_RIGHT;
+               if (cbo.flags & .SHIFT_MARKED_AS_LOGICAL) {
+                  bitSize := ifx leftType.type == .INTEGER then leftType.runtime_size * 8 else 64;
+                  mask := ifx bitSize == 64 then U64_MAX else (cast(u64) 1 << bitSize) - 1;
+                  result = INT((a & mask) >> b);
+               } else {
+                  result = INT(ifx signed then cast,no_check(u64) (sa >> b) else a >> b);
+               }
             case #char "<";         return BOOL(ifx signed then sa < sb  else a < b), true;
             case #char ">";         return BOOL(ifx signed then sa > sb  else a > b), true;
             case .LESS_OR_EQUAL;    return BOOL(ifx signed then sa <= sb else a <= b), true;
@@ -12138,6 +12412,18 @@ CollectNumericUses :: (type: *Type_Info, uses: *NumericUses, visited: *VisitedTy
          for tip.argument_types  CollectNumericUses(it, uses, visited, followPointers);
          for tip.return_types    CollectNumericUses(it, uses, visited, followPointers);
    }
+}
+
+// a scalar constant, or a vector constant that has it in every component
+SplatConstant :: (scalar: Identifier, type: *Type_Info, components: int) -> Identifier {
+   if (components == 1) return scalar;
+
+   result: Identifier = .{ type = .CompositeLiteral, compositeLiteral = .{ type = type } };
+   result.compositeLiteral.arguments = NewArray(components, *Identifier);
+   component := New(Identifier);
+   component.* = scalar;
+   for * result.compositeLiteral.arguments  it.* = component;
+   return result;
 }
 
 // a float constant of 32 or 64 bits
@@ -12712,6 +12998,22 @@ GetStructLiteralMemberExpressions :: (literal: *Code_Literal, tis: *Type_Info_St
    return result;
 }
 
+// the indices of the members in the order their values are evaluated: the arguments of the literal in the order they are written, then the members that are not given
+GetStructLiteralEvaluationOrder :: (literal: *Code_Literal, memberExpressions: [] *Code_Node) -> [] int {
+   result: [..] int;
+   result.allocator = temp;
+
+   for argument: literal.struct_literal_info.arguments {
+      value := argument;
+      if (argument.kind == .BINARY_OPERATOR && (cast(*Code_Binary_Operator) argument).operator_type == #char "=") value = (cast(*Code_Binary_Operator) argument).right;
+
+      for memberExpressions  if (it == value) { array_add_if_unique(*result, it_index); break; }
+   }
+
+   for memberExpressions  array_add_if_unique(*result, it_index);
+   return result;
+}
+
 // untyped struct literals nested in a struct literal (.{ member = .{ 1, 2 } }) dont have their type set by the compiler (it is UNTYPED_LITERAL)
 // so their type is passed down from the type of the member they initialize.
 DetermineStructLiteralTypes :: (data: *CompilationData, literal: *Code_Literal, tis: *Type_Info_Struct) -> *Type_Info {
@@ -12956,11 +13258,82 @@ GeneratePointerArgument :: (data: *CompilationData, argument: *Code_Node, parame
    storageClass := SpvStorageClass.Function;
    copySSAId := GetNextSSAId(data);
    WriteSingleInstruction(general, .Variable, GetSSAId(data, .{ type = ._Type, _type = GetPointerType(pointee, storageClass) }), copySSAId, storageClass);
+   NoteBufferPointerDeclaration(data, copySSAId, GetPointerType(pointee, storageClass));
 
    valueSSAId := Load(data, function, .{ type = ._Type, _type = pointee }, argumentSSAId, false);
    Store(data, function, copySSAId, valueSSAId, false, pointee);
 
    return copySSAId, .{ copySSAId = copySSAId, addressSSAId = argumentSSAId, type = pointee };
+}
+
+//
+// two arguments of pointer parameters that point to a local (workgroup...) variable cant point into the same variable:
+//    F(*local.a, *local);   F(*local, *local);
+// in jai they alias, writing through one changes what the other reads. but a pointer into a variable is a copy that is written back after the call (see GeneratePointerArgument),
+// and spirv assumes that the pointer parameters of a function dont alias (they arent decorated Aliased).
+//
+AssertPointerArgumentsDontAlias :: (data: *CompilationData, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header) {
+   roots: [..] *Code_Declaration;
+   roots.allocator = temp;
+   arguments: [..] *Code_Node;
+   arguments.allocator = temp;
+
+   for argument: cpc.arguments_sorted {
+      if (!table_contains(*data.pointerParameters, header.arguments[it_index])) continue;
+
+      root := GetPointerArgumentRoot(data, argument);
+      for roots {
+         assert(root != null && it != null && root != it, "two pointer arguments of % point into the same variable (or it isnt known that they dont), they would alias. spirv doesnt allow it for a pointer to a local or workgroup variable. arguments: %, %", header.name, GetLocationString(arguments[it_index]), GetLocationString(argument));
+      }
+
+      array_add(*roots, root);
+      array_add(*arguments, argument);
+   }
+}
+
+// the variable a pointer to a local (workgroup...) variable points into: the root of *local.member[i], or of a pointer parameter, the it of a for * loop...
+// null if it isnt known
+GetPointerArgumentRoot :: (data: *CompilationData, node: *Code_Node) -> *Code_Declaration {
+   node = SkipScopeAccess(node);
+   if node.kind == {
+      case .UNARY_OPERATOR;
+         return GetPointerArgumentRoot(data, (cast(*Code_Unary_Operator) node).subexpression);
+
+      case .BINARY_OPERATOR;
+         cbo := cast(*Code_Binary_Operator) node;
+         if (cbo.operator_type == #char "." || cbo.operator_type == .ARRAY_SUBSCRIPT) return GetPointerArgumentRoot(data, cbo.left);
+         return null;
+
+      case .CAST;
+         return GetPointerArgumentRoot(data, (cast(*Code_Cast) node).expression);
+
+      case .IDENT;
+         ci := cast(*Code_Ident) node;
+         isUsingAccess, usingAccess := table_find(*data.usingAccesses, ci);
+         if (isUsingAccess) return GetPointerArgumentRoot(data, usingAccess);
+
+         declaration := ci.resolved_declaration;
+         if (declaration == null) return null;
+
+         // the it of a for * loop points into what the loop iterates
+         isPointerIterator, loop := table_find(*data.pointerIterators, declaration);
+         if (isPointerIterator) return GetPointerArgumentRoot(data, loop.iteration_expression);
+
+         // a pointer parameter of a macro is its argument
+         if (IsMacroPointerParameter(declaration)) {
+            for < call: data.macroExpansionCalls {
+               if (!array_find(call.macro_expansion_block.statements, declaration)) continue;
+               index := (cast(*Code_Extract) declaration.expression).index;
+               if (index >= call.arguments_sorted.count) return null;
+               return GetPointerArgumentRoot(data, call.arguments_sorted[index]);
+            }
+            return null;
+         }
+
+         return declaration;
+   }
+
+   return null;
 }
 
 // a pointer into a local variable that is given to a procedure is a copy of the value (see GeneratePointerArgument)
@@ -13584,6 +13957,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
                      arrayPointerType := GetPointerType(variableType, .Function);
                      variableSSAId := GetNextSSAId(data);
                      WriteSingleInstruction(data.generalBuilder, .Variable, GetSSAId(data, .{ type = ._Type, _type = arrayPointerType }), variableSSAId, SpvStorageClass.Function);
+                     NoteBufferPointerDeclaration(data, variableSSAId, arrayPointerType);
                      WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .Store, variableSSAId, arraySSAId);
                      currentBaseSSAId.* = variableSSAId;
                      currentBaseSpirvType.* = arrayPointerType;
@@ -13885,6 +14259,7 @@ MaterializeValue :: (data: *CompilationData, b: *BuilderType, node: *Code_Node, 
    pointerType := GetPointerType(valueType, storageClass);
    variableSSAId := GetNextSSAId(data);
    WriteSingleInstruction(data.generalBuilder, .Variable, GetSSAId(data, .{ type = ._Type, _type = pointerType }), variableSSAId, storageClass);
+   NoteBufferPointerDeclaration(data, variableSSAId, pointerType);
    WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .Store, variableSSAId, valueSSAId);
 
    return variableSSAId, pointerType;

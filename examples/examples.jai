@@ -1,9 +1,9 @@
 //
 // compile with from the current directory:
-//    jai compile_examples.jai -import_dir "../modules"
+//    jai compile_examples.jai
 //
 
-#import,file "../ApilaSpirv.jai";
+#import,file "../module.jai";
 #import "Math"; // the f32 overloads of sin, sqrt, lerp... (see MATH_MODULE_INTRINSICS)
 
 MeshOutVertex :: struct {

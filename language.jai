@@ -53,6 +53,13 @@
 //
 
 // vvvvvv intrinsics vvvvvvvv
+//
+// jai has no vector types, these structs stand in for them. a cast of a vector (cast,force, jai doesnt allow a plain cast between structs) is a compile error in a shader:
+// for structs jai's cast,force reinterprets the bits, for scalars it converts the value, and what it will mean once vectors are real jai types isnt known.
+//    vectorcast(T, v) converts each component, like cast does for a scalar: vectorcast(f32x2, s32x2.{ 1, 2 }) is f32x2.{ 1, 2 } (see below).
+//    asuint, asint, asfloat reinterpret the bits (of a scalar or a vector).
+// (on the cpu, in cpu.jai, a shader is plain jai, so cast,force still works there)
+//
 // bool :: bool;
 bool2 :: struct { x: bool; y: bool; };
 bool3 :: struct { x: bool; y: bool; z: bool; };
@@ -99,6 +106,18 @@ f64   :: float64;
 f64x2 :: struct { x: f64; y: f64; };
 f64x3 :: struct { x: f64; y: f64; z: f64; };
 f64x4 :: struct { x: f64; y: f64; z: f64; w: f64; };
+
+// a vector with each component converted to the component type of T, like cast does for a scalar (a float to an int truncates, an int to a smaller int wraps).
+// T and v have the same number of components, bool vectors are not converted. the body is the cpu implementation.
+#insert #run sprint(#string END
+% :: ($T: Type, v: $V) -> T #modify { ok, message := VectorCastIsAllowed(T, V); return ok, message; } {
+   r: T;
+   to := cast(*type_of(r.x)) *r;
+   from := cast(*type_of(v.x)) *v;
+   for 0..size_of(T) / size_of(type_of(r.x)) - 1  to[it] = cast,no_check(type_of(r.x)) from[it];
+   return r;
+} @%
+END, VECTOR_CAST_NAME, INTRINSIC_NOTE_NAME);
 
 // if you define matrix types like these then you cant define operators on them.
 // yikes. so two options here:
@@ -977,6 +996,28 @@ PrimitiveTopology :: enum {
 // the note of the intrinsic procedures and of the variables of this module (images, meshvertices, workgroupid...).
 // the compiler finds the variables by their name and this note, so the variables of the program that have the same names are not taken for them (see ProcessMessage).
 INTRINSIC_NOTE_NAME :: "intrinsic";
+
+VECTOR_CAST_NAME :: "vectorcast";
+
+// the #modify of vectorcast: both are vector types (x, y, z, w of one integer or float type) with the same number of components
+VectorCastIsAllowed :: (to: Type, from: Type) -> bool, string {
+   ComponentCount :: (type: *Type_Info) -> int {
+      if (type.type != .STRUCT) return 0;
+      tis := cast(*Type_Info_Struct) type;
+      if (tis.members.count < 2 || tis.members.count > 4) return 0;
+      component := tis.members[0].type;
+      if (component.type != .INTEGER && component.type != .FLOAT) return 0;
+      for tis.members  if (it.name != slice("xyzw", it_index, 1) || it.type != component) return 0;
+      return tis.members.count;
+   }
+
+   toCount := ComponentCount(cast(*Type_Info) to);
+   fromCount := ComponentCount(cast(*Type_Info) from);
+   if (toCount == 0)        return false, tprint("% converts to a vector type of integers or floats (f32x3, s32x2...), not to %. use cast for a scalar", VECTOR_CAST_NAME, to);
+   if (fromCount == 0)      return false, tprint("% converts a vector of integers or floats (f32x3, s32x2...), not %. use cast for a scalar", VECTOR_CAST_NAME, from);
+   if (toCount != fromCount) return false, tprint("% converts each component, % and % dont have the same number of components", VECTOR_CAST_NAME, to, from);
+   return true, "";
+}
 
 MESH_VERTICES_NAME                        :: "meshvertices";
 MESH_PRIMITIVES_NAME                      :: "meshprimitives";
