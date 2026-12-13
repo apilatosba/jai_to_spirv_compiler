@@ -107,18 +107,6 @@ f64x2 :: struct { x: f64; y: f64; };
 f64x3 :: struct { x: f64; y: f64; z: f64; };
 f64x4 :: struct { x: f64; y: f64; z: f64; w: f64; };
 
-// a vector with each component converted to the component type of T, like cast does for a scalar (a float to an int truncates, an int to a smaller int wraps).
-// T and v have the same number of components, bool vectors are not converted. the body is the cpu implementation.
-#insert #run sprint(#string END
-% :: ($T: Type, v: $V) -> T #modify { ok, message := VectorCastIsAllowed(T, V); return ok, message; } {
-   r: T;
-   to := cast(*type_of(r.x)) *r;
-   from := cast(*type_of(v.x)) *v;
-   for 0..size_of(T) / size_of(type_of(r.x)) - 1  to[it] = cast,no_check(type_of(r.x)) from[it];
-   return r;
-} @%
-END, VECTOR_CAST_NAME, INTRINSIC_NOTE_NAME);
-
 // if you define matrix types like these then you cant define operators on them.
 // yikes. so two options here:
 //    - define a function for the matrix operations.
@@ -135,24 +123,11 @@ mat2 :: f32x2x2;
 mat3 :: f32x3x3;
 mat4 :: f32x4x4;
 
-MeshPerVertex :: struct {
-   position:   f32x4;
-   pointSize:  f32;
-}
-
-// the builtins a mesh shader writes for each primitive (gl_MeshPrimitivesEXT). a fragment shader reads primitiveId as primitiveid
-MeshPerPrimitive :: struct {
-   primitiveId:    s32;
-   layer:          s32;
-   viewportIndex:  s32;
-   cullPrimitive:  bool;
-}
-
 // the bodies are the cpu implementations (see cpu.jai), the backend doesnt look at them
-operator *  :: (m: mat4, v: f32x4)  -> f32x4 { return mul(m, v); };
-operator *  :: (m: mat3, v: f32x3)  -> f32x3 { return mul(m, v); };
+operator *  :: (m: mat4, v: f32x4)  -> f32x4 { return SpirvIntrinsics.mul(m, v); };
+operator *  :: (m: mat3, v: f32x3)  -> f32x3 { return SpirvIntrinsics.mul(m, v); };
 operator *  :: (m: f32x3x4, v: f32x4) -> f32x3 { return m[0] * v.x + m[1] * v.y + m[2] * v.z + m[3] * v.w; };
-operator *  :: (a: mat4, b: mat4)   -> mat4  { return mul(a, b); }; // this is not valid jai operation unfortunately :(  - apila, 14/05/26
+operator *  :: (a: mat4, b: mat4)   -> mat4  { return SpirvIntrinsics.mul(a, b); }; // this is not valid jai operation unfortunately :(  - apila, 14/05/26
 
 // arithmetic on vectors. jai typechecks the shader with these, the backend generates the instructions from the operator node itself. their bodies are the cpu implementations (see cpu.jai).
 // a scalar operand is broadcast to a vector (vector + scalar is vector + .{ scalar, scalar, ... }), see DoBinaryArithmetic.
@@ -190,8 +165,322 @@ operator *  :: (a: mat4, b: mat4)   -> mat4  { return mul(a, b); }; // this is n
    return builder_to_string(*builder);
 };
 
-#insert #run sprint("%: [] MeshPerVertex; @%", MESH_VERTICES_NAME, INTRINSIC_NOTE_NAME); // gl_MeshVerticesEXT
-#insert #run sprint("%: [] MeshPerPrimitive; @%", MESH_PRIMITIVES_NAME, INTRINSIC_NOTE_NAME); // gl_MeshPrimitivesEXT
+//
+// everything a shader uses except the vector types (and their operators) and the types of the intrinsics below (RayFlags, RayQuery, HitObject, MemorySemantics...)
+// is a member of spirvIntrinsics: the intrinsic functions, the builtin variables, the descriptor heaps (images, samplers) and the mesh outputs (and their types MeshPerVertex, MeshPerPrimitive).
+// so the program that imports this module only gets this one name, the shaders can be in any file of it. a shader brings them in scope with:
+//    MeshShader :: (...) {
+//       using spirvIntrinsics;
+//       SetMeshOutputs(4, 2);
+//       ...
+// every procedure that uses them has to do it (or write spirvIntrinsics.SetMeshOutputs). a declaration outside of a procedure (a parameter, a member of a struct) names a type of it as spirvIntrinsics.MeshPerVertex.
+// spirvIntrinsics is not a value in a shader, it cant be copied, stored or passed. only its members can be used.
+// with using spirvIntrinsics; a parameter or a variable in the same scope cant have the name of a member (distance, length, min...), jai reports it. a variable in an inner block can.
+//
+#insert #run sprint("%: SpirvIntrinsics; @%", INTRINSICS_VARIABLE_NAME, INTRINSIC_NOTE_NAME);
+
+// the flags of TraceRay (and of incomingrayflags), the bits are the ones of the RayFlagsMask of spirv
+RayFlags :: enum_flags u32 {
+   Opaque;
+   NoOpaque;
+   TerminateOnFirstHit;
+   SkipClosestHitShader;
+   CullBackFacingTriangles;
+   CullFrontFacingTriangles;
+   CullOpaque;
+   CullNoOpaque;
+   SkipTriangles;
+   SkipAABBs;
+}
+
+// a ray traced inline from any shader (OpTypeRayQueryKHR). it is a local variable, the RayQuery functions take its address
+RayQuery :: struct { }
+
+// what a trace found, its shader is not run yet (OpTypeHitObjectEXT). it is a local variable, the HitObject functions take its address
+HitObject :: struct { }
+
+// what RayQueryGetCommittedType and RayQueryGetCandidateType return. the values are the ones of spirv
+RayQueryCommitted :: enum u32 {
+   None;
+   Triangle;
+   Generated;   // RayQueryGenerateIntersection
+}
+
+RayQueryCandidate :: enum u32 {
+   Triangle;
+   AABB;
+}
+
+// how an atomic orders the other reads and writes of the invocation, the ordering bits of spirv's memory semantics. it has to be a constant.
+// Relaxed: only the atomic itself is atomic, nothing is ordered around it.
+// Acquire: the reads and writes after the atomic cant happen before it. not on a store.
+// Release: the reads and writes before the atomic cant happen after it. not on a load.
+// AcquireRelease: both. not on a load or a store.
+// when it is not Relaxed the compiler adds the memory it orders: buffer, workgroup and image memory.
+MemorySemantics :: enum u32 {
+   Relaxed;
+   Acquire;
+   Release;
+   AcquireRelease;
+}
+
+// the stage a shader is compiled for. the order is the order of ShaderStages
+ShaderType :: enum {
+   Task;
+   Mesh;
+   Fragment;
+   Compute;
+   Rgen;
+   Rchit;
+   Rmiss;
+   Rahit;   // any hit
+   Rint;    // intersection
+   Rcall;   // callable
+}
+
+// the primitives a mesh shader outputs
+PrimitiveTopology :: enum {
+   Points;
+   Lines;
+   Triangles;
+}
+
+#scope_module
+
+// the members of spirvIntrinsics (see above). the tables they are declared from are after it
+SpirvIntrinsics :: struct {
+   // a vector with each component converted to the component type of T, like cast does for a scalar (a float to an int truncates, an int to a smaller int wraps).
+   // T and v have the same number of components, bool vectors are not converted. the body is the cpu implementation.
+   #insert #run sprint(#string END
+% :: ($T: Type, v: $V) -> T #modify { ok, message := VectorCastIsAllowed(T, V); return ok, message; } {
+   r: T;
+   to := cast(*type_of(r.x)) *r;
+   from := cast(*type_of(v.x)) *v;
+   for 0..size_of(T) / size_of(type_of(r.x)) - 1  to[it] = cast,no_check(type_of(r.x)) from[it];
+   return r;
+} @%
+END, VECTOR_CAST_NAME, INTRINSIC_NOTE_NAME);
+
+   MeshPerVertex :: struct {
+      position:   f32x4;
+      pointSize:  f32;
+   }
+
+   // the builtins a mesh shader writes for each primitive (gl_MeshPrimitivesEXT). a fragment shader reads primitiveId as primitiveid
+   MeshPerPrimitive :: struct {
+      primitiveId:    s32;
+      layer:          s32;
+      viewportIndex:  s32;
+      cullPrimitive:  bool;
+   }
+
+   // gl_MeshVerticesEXT, gl_MeshPrimitivesEXT
+   #insert #run sprint("%: [] MeshPerVertex; @%", MESH_VERTICES_NAME, INTRINSIC_NOTE_NAME);
+   #insert #run sprint("%: [] MeshPerPrimitive; @%", MESH_PRIMITIVES_NAME, INTRINSIC_NOTE_NAME);
+
+   // the indices of the primitives a mesh shader outputs, see MESH_PRIMITIVE_INDICES
+   #insert #run -> string {
+      builder: String_Builder;
+      for MESH_PRIMITIVE_INDICES  print_to_builder(*builder, "%: [] %; @%\n", it.name, it.typeName, INTRINSIC_NOTE_NAME);
+      return builder_to_string(*builder);
+   };
+
+   // the descriptor heaps. an image or a sampler is images[index] or samplers[index]
+   #insert #run sprint("%: [] __Image__; @%", IMAGE_HEAP_VARIABLE_NAME, INTRINSIC_NOTE_NAME);
+   #insert #run sprint("%: [] __Sampler__; @%", SAMPLER_HEAP_VARIABLE_NAME, INTRINSIC_NOTE_NAME);
+
+   #insert #run sprint("% :: (vertexCount: u32, primitiveCount: u32) {} @%", SET_MESH_OUTPUTS_NAME, INTRINSIC_NOTE_NAME); // SetMeshOutputsEXT
+
+   // OpEmitMeshTasksEXT. ends the invocation, nothing after it runs. every invocation of a task shader has to reach it, in uniform control flow. it is undefined behaviour if one doesnt.
+   // the group counts are taken from the first invocation of the workgroup. payload is the address of the @taskpayload variable, the mesh shader reads it from its own @taskpayload variable
+   #insert #run sprint("% :: (groupCountX: u32, groupCountY: u32, groupCountZ: u32) { } @%", EMIT_MESH_TASKS_NAME, INTRINSIC_NOTE_NAME);
+   #insert #run sprint("% :: (groupCountX: u32, groupCountY: u32, groupCountZ: u32, payload: *$T) { } @%", EMIT_MESH_TASKS_NAME, INTRINSIC_NOTE_NAME);
+
+   // maybe rayFlags should be an enum. tho i never dealt with enums so im skipping it for now.
+   // payload is the address of the payload variable.
+   //          - apila, 07/09/26
+   //
+   // rayFlags is an enum now, RayFlags.
+   //
+   // tlas is the device address of the tlas, see GenerateTlasFromAddress.
+   #insert #run sprint("% :: (tlas: u64, rayFlags: RayFlags, cullMask: u32, sbtOffset: u32, sbtStride: u32, missIndex: u32, rayOrigin: f32x3, rayTMin: f32, rayDirection: f32x3, rayTMax: f32, payload: *$T) { } @%", TRACE_RAY_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
+   // the functions that take images or samplers, see RESOURCE_FUNCTIONS
+   #insert #run -> string {
+      builder: String_Builder;
+
+      // "uv: f32x2, lod: f32" is called with "uv, lod"
+      ArgumentNames :: (parameters: string, names: *[..] string) {
+         for parameter: split(parameters, ",") {
+            found, name := split_from_left(parameter, #char ":");
+            assert(found, "parameter: %", parameter);
+            array_add(names, trim(name));
+         }
+      }
+
+      for RESOURCE_FUNCTIONS {
+         intrinsicParameters: [..] string;
+         macroParameters:     [..] string;
+         callArguments:       [..] string;
+         for resource: it.resources {
+            name, typeName, heap := GetHeapResourceInfo(resource);
+            array_add(*intrinsicParameters, sprint("%: %", name, typeName));
+            array_add(*macroParameters, sprint("%Index: u32", name));
+            array_add(*callArguments, sprint("%.%[%Index]", INTRINSICS_VARIABLE_NAME, heap, name));
+         }
+
+         if (it.parameters) {
+            array_add(*intrinsicParameters, it.parameters);
+            array_add(*macroParameters, it.parameters);
+            ArgumentNames(it.parameters, *callArguments);
+         }
+
+         // texture :: (image: __Image__, sampler: __Sampler__, uv: f32x2) -> f32x4 { result: f32x4; return result; } @intrinsic
+         // texture :: (imageIndex: u32, samplerIndex: u32, uv: f32x2) -> f32x4 #expand { return texture(spirvIntrinsics.images[imageIndex], spirvIntrinsics.samplers[samplerIndex], uv); }
+         call := sprint("%(%)", it.name, join(..callArguments, ", "));
+         if (it.returnType) {
+            print_to_builder(*builder, "% :: (%) -> % { result: %; return result; } @%\n", it.name, join(..intrinsicParameters, ", "), it.returnType, it.returnType, INTRINSIC_NOTE_NAME);
+            print_to_builder(*builder, "% :: (%) -> % #expand { return %; }\n", it.name, join(..macroParameters, ", "), it.returnType, call);
+         } else {
+            print_to_builder(*builder, "% :: (%) { } @%\n", it.name, join(..intrinsicParameters, ", "), INTRINSIC_NOTE_NAME);
+            print_to_builder(*builder, "% :: (%) #expand { %; }\n", it.name, join(..macroParameters, ", "), call);
+         }
+      }
+
+      return builder_to_string(*builder);
+   };
+
+   // the builtin variables, see BUILTIN_VARIABLES
+   #insert #run -> string {
+      builder: String_Builder;
+      for BUILTIN_VARIABLES  print_to_builder(*builder, "%: %; @%\n", it.name, it.typeName, INTRINSIC_NOTE_NAME);
+      return builder_to_string(*builder);
+   };
+
+   // the math intrinsics and the subgroup intrinsics. see MATH_INTRINSICS and SUBGROUP_INTRINSICS
+   // the bodies of the math intrinsics are the cpu implementations (see cpu.jai). the subgroup ones only exist on the gpu
+   #insert #run -> string {
+      builder: String_Builder;
+
+      DeclareOverloads :: (builder: *String_Builder, name: string, signatures: [] MathIntrinsicSignature, cpu: bool) {
+         for signature: signatures {
+            for type: signature.types {
+               header, returnType := ExpandSignature(signature.signature, type);
+
+               // the Math module has this overload, it is the intrinsic (see MATH_MODULE_INTRINSICS)
+               if (IsMathModuleOverload(name, type)) continue;
+
+               body := ifx cpu then MathIntrinsicCpuBody(name, header) else tprint("r: %; return r;", returnType);
+               print_to_builder(builder, "% :: % { % } @%\n", name, header, body, INTRINSIC_NOTE_NAME);
+            }
+         }
+      }
+
+      for MATH_INTRINSICS      DeclareOverloads(*builder, it.name, it.signatures, true);
+      for SUBGROUP_INTRINSICS  DeclareOverloads(*builder, it.name, it.signatures, false);
+
+      return builder_to_string(*builder);
+   };
+
+   // the functions of a ray query, see RAY_QUERY_INTRINSICS
+   #insert #run -> string {
+      builder: String_Builder;
+      for RAY_QUERY_INTRINSICS {
+         returnIndex := find_index_from_right(it.signature, "-> ");
+         if (returnIndex == -1) {
+            print_to_builder(*builder, "% :: % { } @%\n", it.name, it.signature, INTRINSIC_NOTE_NAME);
+         } else {
+            returnType := slice(it.signature, returnIndex + 3, it.signature.count - returnIndex - 3);
+            print_to_builder(*builder, "% :: % { r: %; return r; } @%\n", it.name, it.signature, returnType, INTRINSIC_NOTE_NAME);
+         }
+      }
+      return builder_to_string(*builder);
+   };
+
+   // the functions of a hit object, see HIT_OBJECT_INTRINSICS
+   #insert #run -> string {
+      builder: String_Builder;
+      for HIT_OBJECT_INTRINSICS {
+         returnIndex := find_index_from_right(it.signature, "-> ");
+         if (returnIndex == -1) {
+            print_to_builder(*builder, "% :: % { } @%\n", it.name, it.signature, INTRINSIC_NOTE_NAME);
+         } else {
+            returnType := slice(it.signature, returnIndex + 3, it.signature.count - returnIndex - 3);
+            print_to_builder(*builder, "% :: % { r: %; return r; } @%\n", it.name, it.signature, returnType, INTRINSIC_NOTE_NAME);
+         }
+      }
+      return builder_to_string(*builder);
+   };
+
+   // the invocation doesnt write its outputs, but it keeps running as a helper invocation so the derivatives of the others stay valid (like discard in hlsl)
+   #insert #run sprint("% :: () { } @%", DISCARD_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
+   // waits for all the invocations of the workgroup, and makes the writes to workgroup memory before it visible to them
+   #insert #run sprint("% :: () { } @%", BARRIER_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
+   // waits for all the invocations of the subgroup, and makes the writes to memory before it visible to them
+   #insert #run sprint("% :: () { } @%", SUBGROUP_BARRIER_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
+   // a 64 bit counter that goes up with time (SPV_KHR_shader_clock). the difference of two reads is a cost, not a time in seconds.
+   // the subgroup clock is only comparable within the same subgroup (the start and the end of a shader). the device clock is comparable across the whole device, vulkan support for it is optional.
+   // on the cpu they are the monotonic time in nanoseconds
+   #insert #run sprint("% :: () -> u64 { return cast(u64) to_nanoseconds(current_time_monotonic()); } @%", SUBGROUP_CLOCK_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+   #insert #run sprint("% :: () -> u64 { return cast(u64) to_nanoseconds(current_time_monotonic()); } @%", DEVICE_CLOCK_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
+   // any hit shaders: the hit is ignored / the ray stops here. both end the shader
+   #insert #run sprint("% :: () { } @%", IGNORE_INTERSECTION_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+   #insert #run sprint("% :: () { } @%", TERMINATE_RAY_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
+   // intersection shaders: reports a hit at hitT (what the hit attribute variable has is given to the hit shaders). returns true if the hit is accepted
+   #insert #run sprint("% :: (hitT: f32, hitKind: u32) -> bool { r: bool; return r; } @%", REPORT_INTERSECTION_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
+   // prints like jai's print: % is the next argument, %1 %2... an argument by its position, \% is a % sign. the format must be a constant string.
+   // it is DebugPrintf of NonSemantic.DebugPrintf, the validation layers print it. the printf specifier of an argument comes from its type. on the cpu it is print.
+   #insert #run sprint("% :: (format: string, args: .. Any) { print(format, ..args); } @%", DEBUG_PRINT_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
+   // runs the callable shader at sbtIndex of the shader binding table. data is the address of a @callabledata variable, the callable shader gets it as its @callabledatain variable
+   #insert #run sprint("% :: (sbtIndex: u32, data: *$T) { } @%", EXECUTE_CALLABLE_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+
+   // atomics on a pointer to buffer memory or to a workgroup variable (integers, and f32 f64 for load store add min max exchange). they return the value that was there before.
+   // the scope is the device for buffer memory and the workgroup for workgroup variables. the bodies are the cpu implementations (see cpu.jai), they ignore semantics
+   #insert #run -> string {
+      builder: String_Builder;
+
+      TYPES :: string.["s32", "u32", "s64", "u64"];
+      FUNCTIONS :: string.[ATOMIC_ADD_FUNCTION_NAME, ATOMIC_MIN_FUNCTION_NAME, ATOMIC_MAX_FUNCTION_NAME, ATOMIC_AND_FUNCTION_NAME, ATOMIC_OR_FUNCTION_NAME, ATOMIC_XOR_FUNCTION_NAME, ATOMIC_EXCHANGE_FUNCTION_NAME];
+
+      // reads and writes the value without a data race. they are on every type, floats too
+      ALL_TYPES :: string.["s32", "u32", "s64", "u64", "f32", "f64"];
+      for type: ALL_TYPES {
+         print_to_builder(*builder, "% :: (pointer: *%, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", ATOMIC_LOAD_FUNCTION_NAME, type, type, AtomicCpuBody(ATOMIC_LOAD_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
+         print_to_builder(*builder, "% :: (pointer: *%, value: %, semantics := MemorySemantics.Relaxed) { % } @%\n", ATOMIC_STORE_FUNCTION_NAME, type, type, AtomicCpuBody(ATOMIC_STORE_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
+      }
+
+      for type: TYPES {
+         for name: FUNCTIONS {
+            print_to_builder(*builder, "% :: (pointer: *%, value: %, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", name, type, type, type, AtomicCpuBody(name), INTRINSIC_NOTE_NAME);
+         }
+
+         // stores value if the value at pointer is comparator. semantics is for when it stores, when it doesnt it is semantics without Release
+         print_to_builder(*builder, "% :: (pointer: *%, comparator: %, value: %, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME, type, type, type, type, AtomicCpuBody(ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
+      }
+
+      // floats only have add, min, max (SPV_EXT_shader_atomic_float_add, SPV_EXT_shader_atomic_float_min_max) and exchange. there is no float compare exchange in spirv. load and store are declared above
+      FLOAT_TYPES :: string.["f32", "f64"];
+      FLOAT_FUNCTIONS :: string.[ATOMIC_ADD_FUNCTION_NAME, ATOMIC_MIN_FUNCTION_NAME, ATOMIC_MAX_FUNCTION_NAME, ATOMIC_EXCHANGE_FUNCTION_NAME];
+
+      for type: FLOAT_TYPES {
+         for name: FLOAT_FUNCTIONS {
+            print_to_builder(*builder, "% :: (pointer: *%, value: %, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", name, type, type, type, AtomicCpuBody(name), INTRINSIC_NOTE_NAME);
+         }
+      }
+
+      return builder_to_string(*builder);
+   };
+}
+
+// ^^^^^^ intrinsics ^^^^^^^^^
+
 // the indices of the primitives a mesh shader outputs. the one of the topology of the shader is used (@points, @lines, @triangles)
 MeshPrimitiveIndices :: struct {
    topology:   PrimitiveTopology;
@@ -205,30 +494,6 @@ MESH_PRIMITIVE_INDICES :: MeshPrimitiveIndices.[
    .{ .Lines,     "meshlines",      "s32x2", .PrimitiveLineIndicesEXT     }, // gl_PrimitiveLineIndicesEXT
    .{ .Triangles, MESH_TRIANGLES_NAME, "s32x3", .PrimitiveTriangleIndicesEXT }, // gl_PrimitiveTriangleIndicesEXT
 ];
-
-#insert #run -> string {
-   builder: String_Builder;
-   for MESH_PRIMITIVE_INDICES  print_to_builder(*builder, "%: [] %; @%\n", it.name, it.typeName, INTRINSIC_NOTE_NAME);
-   return builder_to_string(*builder);
-};
-#insert #run sprint("%: [] __Image__; @%", IMAGE_HEAP_VARIABLE_NAME, INTRINSIC_NOTE_NAME);
-#insert #run sprint("%: [] __Sampler__; @%", SAMPLER_HEAP_VARIABLE_NAME, INTRINSIC_NOTE_NAME);
-
-#insert #run sprint("% :: (vertexCount: u32, primitiveCount: u32) {} @%", SET_MESH_OUTPUTS_NAME, INTRINSIC_NOTE_NAME); // SetMeshOutputsEXT
-
-// OpEmitMeshTasksEXT. ends the invocation, nothing after it runs. every invocation of a task shader has to reach it, in uniform control flow. it is undefined behaviour if one doesnt.
-// the group counts are taken from the first invocation of the workgroup. payload is the address of the @taskpayload variable, the mesh shader reads it from its own @taskpayload variable
-#insert #run sprint("% :: (groupCountX: u32, groupCountY: u32, groupCountZ: u32) { } @%", EMIT_MESH_TASKS_NAME, INTRINSIC_NOTE_NAME);
-#insert #run sprint("% :: (groupCountX: u32, groupCountY: u32, groupCountZ: u32, payload: *$T) { } @%", EMIT_MESH_TASKS_NAME, INTRINSIC_NOTE_NAME);
-
-// maybe rayFlags should be an enum. tho i never dealt with enums so im skipping it for now.
-// payload is the address of the payload variable.
-//          - apila, 07/09/26
-//
-// rayFlags is an enum now, RayFlags.
-//
-// tlas is the device address of the tlas, see GenerateTlasFromAddress.
-#insert #run sprint("% :: (tlas: u64, rayFlags: RayFlags, cullMask: u32, sbtOffset: u32, sbtStride: u32, missIndex: u32, rayOrigin: f32x3, rayTMin: f32, rayDirection: f32x3, rayTMax: f32, payload: *$T) { } @%", TRACE_RAY_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
 
 // the resources a function can take, see RESOURCE_FUNCTIONS
 HeapResource :: enum u8 {
@@ -273,7 +538,7 @@ ImageOperation :: enum u8 {
 //
 // the functions that take images or samplers. each one is declared twice:
 //    the intrinsic, it takes the resources:            texture :: (image: __Image__, sampler: __Sampler__, uv: f32x2) -> f32x4
-//    a macro that takes their indices in the heaps:    texture :: (imageIndex: u32, samplerIndex: u32, uv: f32x2) -> f32x4 #expand { return texture(images[imageIndex], samplers[samplerIndex], uv); }
+//    a macro that takes their indices in the heaps:    texture :: (imageIndex: u32, samplerIndex: u32, uv: f32x2) -> f32x4 #expand { return texture(spirvIntrinsics.images[imageIndex], spirvIntrinsics.samplers[samplerIndex], uv); }
 // it is a macro so the heap accesses are the arguments of the intrinsic (the type of an image is decided by how it is used, see accessChainBaseArrayElementTypeIfImageHeap).
 // the indices are u32 like spirv wants them, a signed index has to be cast.
 //
@@ -338,50 +603,6 @@ RESOURCE_FUNCTIONS :: ResourceFunction.[
    .{ IMAGE_SIZE_FUNCTION_NAME,           .[.Image], "",                                "s32x2", ._2D, .StorageSize },
 ];
 
-#insert #run -> string {
-   builder: String_Builder;
-
-   // "uv: f32x2, lod: f32" is called with "uv, lod"
-   ArgumentNames :: (parameters: string, names: *[..] string) {
-      for parameter: split(parameters, ",") {
-         found, name := split_from_left(parameter, #char ":");
-         assert(found, "parameter: %", parameter);
-         array_add(names, trim(name));
-      }
-   }
-
-   for RESOURCE_FUNCTIONS {
-      intrinsicParameters: [..] string;
-      macroParameters:     [..] string;
-      callArguments:       [..] string;
-      for resource: it.resources {
-         name, typeName, heap := GetHeapResourceInfo(resource);
-         array_add(*intrinsicParameters, sprint("%: %", name, typeName));
-         array_add(*macroParameters, sprint("%Index: u32", name));
-         array_add(*callArguments, sprint("%[%Index]", heap, name));
-      }
-
-      if (it.parameters) {
-         array_add(*intrinsicParameters, it.parameters);
-         array_add(*macroParameters, it.parameters);
-         ArgumentNames(it.parameters, *callArguments);
-      }
-
-      // texture :: (image: __Image__, sampler: __Sampler__, uv: f32x2) -> f32x4 { result: f32x4; return result; } @intrinsic
-      // texture :: (imageIndex: u32, samplerIndex: u32, uv: f32x2) -> f32x4 #expand { return texture(images[imageIndex], samplers[samplerIndex], uv); }
-      call := sprint("%(%)", it.name, join(..callArguments, ", "));
-      if (it.returnType) {
-         print_to_builder(*builder, "% :: (%) -> % { result: %; return result; } @%\n", it.name, join(..intrinsicParameters, ", "), it.returnType, it.returnType, INTRINSIC_NOTE_NAME);
-         print_to_builder(*builder, "% :: (%) -> % #expand { return %; }\n", it.name, join(..macroParameters, ", "), it.returnType, call);
-      } else {
-         print_to_builder(*builder, "% :: (%) { } @%\n", it.name, join(..intrinsicParameters, ", "), INTRINSIC_NOTE_NAME);
-         print_to_builder(*builder, "% :: (%) #expand { %; }\n", it.name, join(..macroParameters, ", "), call);
-      }
-   }
-
-   return builder_to_string(*builder);
-};
-
 // the parameter of the intrinsic that takes the resource, and the heap the resource is in
 GetHeapResourceInfo :: (resource: HeapResource) -> name: string, typeName: string, heap: string {
    if resource == {
@@ -391,20 +612,6 @@ GetHeapResourceInfo :: (resource: HeapResource) -> name: string, typeName: strin
 
    assert(false, "resource: %", resource);
    return "", "", "";
-}
-
-// the flags of TraceRay (and of incomingrayflags), the bits are the ones of the RayFlagsMask of spirv
-RayFlags :: enum_flags u32 {
-   Opaque;
-   NoOpaque;
-   TerminateOnFirstHit;
-   SkipClosestHitShader;
-   CullBackFacingTriangles;
-   CullFrontFacingTriangles;
-   CullOpaque;
-   CullNoOpaque;
-   SkipTriangles;
-   SkipAABBs;
 }
 
 #run {
@@ -418,24 +625,6 @@ RayFlags :: enum_flags u32 {
    #assert cast(u32) RayFlags.CullNoOpaque              == cast(u32) SpvRayFlagsMask.CullNoOpaqueKHRMask;
    #assert cast(u32) RayFlags.SkipTriangles             == cast(u32) SpvRayFlagsMask.SkipTrianglesKHRMask;
    #assert cast(u32) RayFlags.SkipAABBs                 == cast(u32) SpvRayFlagsMask.SkipAABBsKHRMask;
-}
-
-// a ray traced inline from any shader (OpTypeRayQueryKHR). it is a local variable, the RayQuery functions take its address
-RayQuery :: struct { }
-
-// what a trace found, its shader is not run yet (OpTypeHitObjectEXT). it is a local variable, the HitObject functions take its address
-HitObject :: struct { }
-
-// what RayQueryGetCommittedType and RayQueryGetCandidateType return. the values are the ones of spirv
-RayQueryCommitted :: enum u32 {
-   None;
-   Triangle;
-   Generated;   // RayQueryGenerateIntersection
-}
-
-RayQueryCandidate :: enum u32 {
-   Triangle;
-   AABB;
 }
 
 #run {
@@ -511,37 +700,6 @@ BUILTIN_VARIABLES :: BuiltinVariable.[
    .{ "fragdepth",              "f32",    .FragDepth,                .Fragment,   .Output },
    .{ "samplemask",             "u32",    .SampleMask,               .Fragment,   .Output },
 ];
-
-#insert #run -> string {
-   builder: String_Builder;
-   for BUILTIN_VARIABLES  print_to_builder(*builder, "%: %; @%\n", it.name, it.typeName, INTRINSIC_NOTE_NAME);
-   return builder_to_string(*builder);
-};
-
-// the math intrinsics and the subgroup intrinsics. see MATH_INTRINSICS and SUBGROUP_INTRINSICS
-// the bodies of the math intrinsics are the cpu implementations (see cpu.jai). the subgroup ones only exist on the gpu
-#insert #run -> string {
-   builder: String_Builder;
-
-   DeclareOverloads :: (builder: *String_Builder, name: string, signatures: [] MathIntrinsicSignature, cpu: bool) {
-      for signature: signatures {
-         for type: signature.types {
-            header, returnType := ExpandSignature(signature.signature, type);
-
-            // the Math module has this overload, it is the intrinsic (see MATH_MODULE_INTRINSICS)
-            if (IsMathModuleOverload(name, type)) continue;
-
-            body := ifx cpu then MathIntrinsicCpuBody(name, header) else tprint("r: %; return r;", returnType);
-            print_to_builder(builder, "% :: % { % } @%\n", name, header, body, INTRINSIC_NOTE_NAME);
-         }
-      }
-   }
-
-   for MATH_INTRINSICS      DeclareOverloads(*builder, it.name, it.signatures, true);
-   for SUBGROUP_INTRINSICS  DeclareOverloads(*builder, it.name, it.signatures, false);
-
-   return builder_to_string(*builder);
-};
 
 // T is the type, C is the component type of T (f32 for f32x3), M is the vector type of the matrix T (f32x3 for mat3),
 // U, S and F are T with u32, s32 and f32 components (u32x3 for f32x3)
@@ -805,20 +963,6 @@ RAY_QUERY_INTRINSICS :: RayQueryIntrinsic.[
    .{ "RayQueryGetWorldRayDirection",               "(q: *RayQuery) -> f32x3",                     .RayQueryGetWorldRayDirectionKHR,                  .None      },
 ];
 
-#insert #run -> string {
-   builder: String_Builder;
-   for RAY_QUERY_INTRINSICS {
-      returnIndex := find_index_from_right(it.signature, "-> ");
-      if (returnIndex == -1) {
-         print_to_builder(*builder, "% :: % { } @%\n", it.name, it.signature, INTRINSIC_NOTE_NAME);
-      } else {
-         returnType := slice(it.signature, returnIndex + 3, it.signature.count - returnIndex - 3);
-         print_to_builder(*builder, "% :: % { r: %; return r; } @%\n", it.name, it.signature, returnType, INTRINSIC_NOTE_NAME);
-      }
-   }
-   return builder_to_string(*builder);
-};
-
 //
 // the functions of a hit object (SPV_EXT_shader_invocation_reorder).
 // a hit object is what a trace found (a hit, a miss or nothing), without running the hit or miss shader. the shader can be run later, after the invocations are reordered by ReorderThread.
@@ -875,127 +1019,13 @@ HIT_OBJECT_INTRINSICS :: HitObjectIntrinsic.[
    .{ "ReorderThread",                             "(h: *HitObject, hint: u32, bits: u32)",                                                                                  .ReorderThreadWithHitObjectEXT                  },
 ];
 
-#insert #run -> string {
-   builder: String_Builder;
-   for HIT_OBJECT_INTRINSICS {
-      returnIndex := find_index_from_right(it.signature, "-> ");
-      if (returnIndex == -1) {
-         print_to_builder(*builder, "% :: % { } @%\n", it.name, it.signature, INTRINSIC_NOTE_NAME);
-      } else {
-         returnType := slice(it.signature, returnIndex + 3, it.signature.count - returnIndex - 3);
-         print_to_builder(*builder, "% :: % { r: %; return r; } @%\n", it.name, it.signature, returnType, INTRINSIC_NOTE_NAME);
-      }
-   }
-   return builder_to_string(*builder);
-};
 
-// the invocation doesnt write its outputs, but it keeps running as a helper invocation so the derivatives of the others stay valid (like discard in hlsl)
-#insert #run sprint("% :: () { } @%", DISCARD_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-
-// waits for all the invocations of the workgroup, and makes the writes to workgroup memory before it visible to them
-#insert #run sprint("% :: () { } @%", BARRIER_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-
-// waits for all the invocations of the subgroup, and makes the writes to memory before it visible to them
-#insert #run sprint("% :: () { } @%", SUBGROUP_BARRIER_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-
-// a 64 bit counter that goes up with time (SPV_KHR_shader_clock). the difference of two reads is a cost, not a time in seconds.
-// the subgroup clock is only comparable within the same subgroup (the start and the end of a shader). the device clock is comparable across the whole device, vulkan support for it is optional.
-// on the cpu they are the monotonic time in nanoseconds
-#insert #run sprint("% :: () -> u64 { return cast(u64) to_nanoseconds(current_time_monotonic()); } @%", SUBGROUP_CLOCK_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-#insert #run sprint("% :: () -> u64 { return cast(u64) to_nanoseconds(current_time_monotonic()); } @%", DEVICE_CLOCK_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-
-// any hit shaders: the hit is ignored / the ray stops here. both end the shader
-#insert #run sprint("% :: () { } @%", IGNORE_INTERSECTION_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-#insert #run sprint("% :: () { } @%", TERMINATE_RAY_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-
-// intersection shaders: reports a hit at hitT (what the hit attribute variable has is given to the hit shaders). returns true if the hit is accepted
-#insert #run sprint("% :: (hitT: f32, hitKind: u32) -> bool { r: bool; return r; } @%", REPORT_INTERSECTION_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-
-// prints like jai's print: % is the next argument, %1 %2... an argument by its position, \% is a % sign. the format must be a constant string.
-// it is DebugPrintf of NonSemantic.DebugPrintf, the validation layers print it. the printf specifier of an argument comes from its type. on the cpu it is print.
-#insert #run sprint("% :: (format: string, args: .. Any) { print(format, ..args); } @%", DEBUG_PRINT_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-
-// runs the callable shader at sbtIndex of the shader binding table. data is the address of a @callabledata variable, the callable shader gets it as its @callabledatain variable
-#insert #run sprint("% :: (sbtIndex: u32, data: *$T) { } @%", EXECUTE_CALLABLE_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
-
-// how an atomic orders the other reads and writes of the invocation, the ordering bits of spirv's memory semantics. it has to be a constant.
-// Relaxed: only the atomic itself is atomic, nothing is ordered around it.
-// Acquire: the reads and writes after the atomic cant happen before it. not on a store.
-// Release: the reads and writes before the atomic cant happen after it. not on a load.
-// AcquireRelease: both. not on a load or a store.
-// when it is not Relaxed the compiler adds the memory it orders: buffer, workgroup and image memory.
-MemorySemantics :: enum u32 {
-   Relaxed;
-   Acquire;
-   Release;
-   AcquireRelease;
-}
-
-// atomics on a pointer to buffer memory or to a workgroup variable (integers, and f32 f64 for load store add min max exchange). they return the value that was there before.
-// the scope is the device for buffer memory and the workgroup for workgroup variables. the bodies are the cpu implementations (see cpu.jai), they ignore semantics
-#insert #run -> string {
-   builder: String_Builder;
-
-   TYPES :: string.["s32", "u32", "s64", "u64"];
-   FUNCTIONS :: string.[ATOMIC_ADD_FUNCTION_NAME, ATOMIC_MIN_FUNCTION_NAME, ATOMIC_MAX_FUNCTION_NAME, ATOMIC_AND_FUNCTION_NAME, ATOMIC_OR_FUNCTION_NAME, ATOMIC_XOR_FUNCTION_NAME, ATOMIC_EXCHANGE_FUNCTION_NAME];
-
-   // reads and writes the value without a data race. they are on every type, floats too
-   ALL_TYPES :: string.["s32", "u32", "s64", "u64", "f32", "f64"];
-   for type: ALL_TYPES {
-      print_to_builder(*builder, "% :: (pointer: *%, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", ATOMIC_LOAD_FUNCTION_NAME, type, type, AtomicCpuBody(ATOMIC_LOAD_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
-      print_to_builder(*builder, "% :: (pointer: *%, value: %, semantics := MemorySemantics.Relaxed) { % } @%\n", ATOMIC_STORE_FUNCTION_NAME, type, type, AtomicCpuBody(ATOMIC_STORE_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
-   }
-
-   for type: TYPES {
-      for name: FUNCTIONS {
-         print_to_builder(*builder, "% :: (pointer: *%, value: %, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", name, type, type, type, AtomicCpuBody(name), INTRINSIC_NOTE_NAME);
-      }
-
-      // stores value if the value at pointer is comparator. semantics is for when it stores, when it doesnt it is semantics without Release
-      print_to_builder(*builder, "% :: (pointer: *%, comparator: %, value: %, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME, type, type, type, type, AtomicCpuBody(ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME), INTRINSIC_NOTE_NAME);
-   }
-
-   // floats only have add, min, max (SPV_EXT_shader_atomic_float_add, SPV_EXT_shader_atomic_float_min_max) and exchange. there is no float compare exchange in spirv. load and store are declared above
-   FLOAT_TYPES :: string.["f32", "f64"];
-   FLOAT_FUNCTIONS :: string.[ATOMIC_ADD_FUNCTION_NAME, ATOMIC_MIN_FUNCTION_NAME, ATOMIC_MAX_FUNCTION_NAME, ATOMIC_EXCHANGE_FUNCTION_NAME];
-
-   for type: FLOAT_TYPES {
-      for name: FLOAT_FUNCTIONS {
-         print_to_builder(*builder, "% :: (pointer: *%, value: %, semantics := MemorySemantics.Relaxed) -> % { % } @%\n", name, type, type, type, AtomicCpuBody(name), INTRINSIC_NOTE_NAME);
-      }
-   }
-
-   return builder_to_string(*builder);
-};
-
-// ^^^^^^ intrinsics ^^^^^^^^^
-
-// the stage a shader is compiled for. the order is the order of ShaderStages
-ShaderType :: enum {
-   Task;
-   Mesh;
-   Fragment;
-   Compute;
-   Rgen;
-   Rchit;
-   Rmiss;
-   Rahit;   // any hit
-   Rint;    // intersection
-   Rcall;   // callable
-}
-
-// the primitives a mesh shader outputs
-PrimitiveTopology :: enum {
-   Points;
-   Lines;
-   Triangles;
-}
-
-#scope_module
-
-// the note of the intrinsic procedures and of the variables of this module (images, meshvertices, workgroupid...).
-// the compiler finds the variables by their name and this note, so the variables of the program that have the same names are not taken for them (see ProcessMessage).
+// the note of the intrinsic procedures and of the variables of this module (spirvIntrinsics and its members images, meshvertices, workgroupid..., the push data variables).
+// the compiler finds the variables by their name and this note, so the variables of the program that have the same names are not taken for them (see RegisterIntrinsicVariable).
 INTRINSIC_NOTE_NAME :: "intrinsic";
+
+// the variable whose members are the intrinsics (see SpirvIntrinsics). the compiler finds it by this name and the intrinsic note
+INTRINSICS_VARIABLE_NAME :: "spirvIntrinsics";
 
 VECTOR_CAST_NAME :: "vectorcast";
 

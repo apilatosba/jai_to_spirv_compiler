@@ -3,6 +3,7 @@
 #import "Math"; // the f32 overloads of sin, sqrt, lerp... (see MATH_MODULE_INTRINSICS)
 
 FixedArrayTest :: (data: *RgenData) {
+   using spirvIntrinsics;
    x: [3] f32;
    x[1] = x[0];
 } @rgen
@@ -13,6 +14,7 @@ ArrayShaderData :: struct {
 }
 
 ArrayShader :: (data: *ArrayShaderData) {
+   using spirvIntrinsics;
    payload: RgenPayload; @payload
 
    light := data.lights[2];
@@ -33,6 +35,7 @@ RgenPayload :: struct {
 }
 
 RgenShader :: (data: *RgenData) {
+   using spirvIntrinsics;
    // // Get the coordinates of the current pixel
    // ivec2 pixelCoords = ivec2(gl_LaunchIDEXT.xy);
    // vec2 dims = vec2(gl_LaunchSizeEXT.xy);
@@ -88,6 +91,7 @@ RchitData :: struct {
 }
 
 RchitShader :: (data: *RchitData) {
+   using spirvIntrinsics;
    payload: RgenPayload; @payloadin
    payload.visible = false;
    payload.hitColor = f32x4.{1,0,0,1};
@@ -97,6 +101,7 @@ RmissData :: struct {
 }
 
 RmissShader :: (data: *RmissData) {
+   using spirvIntrinsics;
    payload: RgenPayload; @payloadin
    payload.visible = true;
    payload.hitColor = f32x4.{0,0,1,1};
@@ -116,6 +121,7 @@ MeshData :: struct {
 }
 
 DereferenceTest :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive, data: *MeshData) {
+   using spirvIntrinsics;
    f := data.xd.*;
    data.xd.* = 6;
 
@@ -124,10 +130,12 @@ DereferenceTest :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimi
 } @mesh @1_1_1 @1_1 @triangles
 
 AddressOfTest :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive, data: *MeshData) {
+   using spirvIntrinsics;
    p := *data.offset;
 } @mesh @1_1_1 @1_1 @triangles
 
 MeshShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive, data: *MeshData) {
+   using spirvIntrinsics;
    SetMeshOutputs(4, 2);
 
    a :s32= 4;
@@ -157,18 +165,22 @@ MeshShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive,
 } @mesh @1_1_1 @4_2 @triangles
 
 FragmentShader :: (mOutVertex: MeshOutVertex, mOutPrimitive: MeshOutPrimitive, data: *FragmentData) -> f32x4 {
+   using spirvIntrinsics;
    return texture(images[data.imageIndex], samplers[data.samplerIndex], mOutVertex.uv);
 } @fragment
 
 MacroSetPosition :: (value: float) #expand {
+   using spirvIntrinsics;
    meshvertices[0].position = .{ value, value, value, 1 };
 }
 
 MacroDouble :: (value: float) -> float #expand {
+   using spirvIntrinsics;
    return value * 2;
 }
 
 MacroShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive, data: *MeshData) {
+   using spirvIntrinsics;
    value := MacroDouble(data.offset);
    MacroSetPosition(value);
    mOutVertex[0].uv = .{ value, value };
@@ -176,10 +188,12 @@ MacroShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive
 
 
 FunctionCallTest :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive, data: *MeshData) {
+   using spirvIntrinsics;
    FresnelSchlick(0, f32x3.{0, 0, 0});
 } @mesh @1_1_1 @1_1 @triangles
 
 main :: () {
+   using spirvIntrinsics;
    PbrMesh(.[], .[], null);
 }
 
@@ -248,6 +262,7 @@ PbrData :: struct {
 }
 
 PbrMesh :: (mOutVertex: [] PbrMeshOutVertex, mOutPrimitive: [] PbrMeshOutPrimitive, data: *PbrData) {
+   using spirvIntrinsics;
    meshlet := data.meshlets[workgroupid.x]; // (data->meshlets + workgroupid.x).*
    SetMeshOutputs(meshlet.vertexCount, meshlet.triangleCount);
 
@@ -273,6 +288,7 @@ PbrMesh :: (mOutVertex: [] PbrMeshOutVertex, mOutPrimitive: [] PbrMeshOutPrimiti
 } @mesh @128_1_1 @128_128 @triangles
 
 PbrFragment :: (v: PbrMeshOutVertex, p: PbrMeshOutPrimitive, data: *PbrData) -> f32x4 {
+   using spirvIntrinsics;
    albedo4   := texture(images[data.albedoMapIdx], samplers[data.samplerIdx], v.uv);
    albedo    := f32x3.{albedo4.x, albedo4.y, albedo4.z};
    metallic  := texture(images[data.metallicMapIdx], samplers[data.samplerIdx], v.uv).x;
@@ -348,6 +364,7 @@ PbrFragment :: (v: PbrMeshOutVertex, p: PbrMeshOutPrimitive, data: *PbrData) -> 
 
 // https://learnopengl.com/PBR/IBL/Diffuse-irradiance
 DirectionToEquirectangularUv :: (v_: f32x3) -> f32x2 {
+   using spirvIntrinsics;
    v := normalize(v_);
    invAtan := f32x2.{0.1591, 0.3183};
    uv := f32x2.{atan2(v.z, v.x), asin(v.y)};
@@ -360,6 +377,7 @@ DirectionToEquirectangularUv :: (v_: f32x3) -> f32x2 {
 
 // https://learnopengl.com/code_viewer_gh.php?code=src/6.pbr/2.2.2.ibl_specular_textured/2.2.2.pbr.fs
 FresnelSchlickRoughness :: (cosTheta: f32, F0: f32x3, roughness: f32) -> f32x3 {
+   using spirvIntrinsics;
    // :broadcast
    t := pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
    return F0 + (max(f32x3.{1.0 - roughness, 1.0 - roughness, 1.0 - roughness}, F0) - F0) * f32x3.{t, t, t};
@@ -367,6 +385,7 @@ FresnelSchlickRoughness :: (cosTheta: f32, F0: f32x3, roughness: f32) -> f32x3 {
 
 // https://learnopengl.com/PBR/Lighting
 FresnelSchlick :: (cosTheta: f32, F0: f32x3) -> f32x3 {
+   using spirvIntrinsics;
    // i did this since i have not yet implemented broadcasting
    t := pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
    return F0 + (f32x3.{1, 1, 1} - F0) * f32x3.{t, t, t};
@@ -374,6 +393,7 @@ FresnelSchlick :: (cosTheta: f32, F0: f32x3) -> f32x3 {
 
 // https://learnopengl.com/PBR/Lighting
 GeometrySchlickGGXDirect :: (NdotV: f32, roughness: f32) -> f32 {
+   using spirvIntrinsics;
    r := (roughness + 1.0);
    k := (r*r) / 8.0;
 
@@ -385,6 +405,7 @@ GeometrySchlickGGXDirect :: (NdotV: f32, roughness: f32) -> f32 {
 
 // https://learnopengl.com/PBR/Lighting
 GeometrySmithDirect :: (N: f32x3, V: f32x3, L: f32x3, roughness: f32) -> f32 {
+   using spirvIntrinsics;
    NdotV := max(dot(N, V), 0.0);
    NdotL := max(dot(N, L), 0.0);
    ggx2  := GeometrySchlickGGXDirect(NdotV, roughness);
@@ -394,6 +415,7 @@ GeometrySmithDirect :: (N: f32x3, V: f32x3, L: f32x3, roughness: f32) -> f32 {
 }
 
 DistributionGGX :: (N: f32x3, H: f32x3, roughness: f32) -> f32 {
+   using spirvIntrinsics;
    a := roughness*roughness;
    a2 := a*a;
    NdotH := max(dot(N, H), 0.0);
@@ -407,6 +429,7 @@ DistributionGGX :: (N: f32x3, H: f32x3, roughness: f32) -> f32 {
 }
 
 GetNormalFromMap :: (normalMapIdx: u32, samplerIdx: u32, uv: f32x2, worldPosition: f32x3, vertexNormal: f32x3) -> f32x3 {
+   using spirvIntrinsics;
    tangentNormal4 := texture(images[normalMapIdx], samplers[samplerIdx], uv);
    tangentNormal := f32x3.{tangentNormal4.x, tangentNormal4.y, tangentNormal4.z} * f32x3.{2, 2, 2} - f32x3.{1, 1, 1};
 
@@ -427,6 +450,7 @@ GetNormalFromMap :: (normalMapIdx: u32, samplerIdx: u32, uv: f32x2, worldPositio
 }
 
 GetCameraPositionFromViewMatrix :: (view: mat4) -> f32x3 {
+   using spirvIntrinsics;
    v := inverse(view)[3];
    return f32x3.{v.x, v.y, v.z};
 }
@@ -2219,6 +2243,7 @@ TestOut :: struct { uv: f32x2; }
 TestPrim :: struct { }
 
 TestIntegerArithmeticS32 :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: s32 = 7;
    b: s32 = 3;
    c := a + b;
@@ -2229,6 +2254,7 @@ TestIntegerArithmeticS32 :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestIntegerArithmeticU32 :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: u32 = 7;
    b: u32 = 3;
    c := a + b;
@@ -2238,6 +2264,7 @@ TestIntegerArithmeticU32 :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestIntegerArithmetic64 :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: s64 = 7;
    b: s64 = 3;
    c := a * b - a + b;
@@ -2246,6 +2273,7 @@ TestIntegerArithmetic64 :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestFloatArithmetic :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: f32 = 1.5;
    b: f32 = 0.25;
    c := a + b;
@@ -2256,6 +2284,7 @@ TestFloatArithmetic :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestVectorArithmetic :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := f32x3.{1, 2, 3};
    b := f32x3.{4, 5, 6};
    c := a + b;
@@ -2271,11 +2300,13 @@ TestVectorArithmetic :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestUnaryMinus :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    v := -data.v3;
    data.v3 = -v;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestCompoundAssign :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i: s32 = 1;
    i += 2;
    i *= 3;
@@ -2294,12 +2325,14 @@ TestCompoundAssign :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestIf :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    if (data.i < 10) {
       data.i = 10;
    }
 } @mesh @1_1_1 @1_1 @triangles
 
 TestIfElse :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    if (data.i < 10) {
       data.f = 1;
    } else {
@@ -2308,6 +2341,7 @@ TestIfElse :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestIfElseChain :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    if (data.i < 0) {
       data.f = 0;
    } else if (data.i < 10) {
@@ -2320,6 +2354,7 @@ TestIfElseChain :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestNestedIf :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    if (data.i < 10) {
       if (data.u < 5) {
          data.f = 1;
@@ -2330,6 +2365,7 @@ TestNestedIf :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestUnsignedCompare :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: u32 = 3;
    if (a < data.u)  data.u = a;
    b: u64 = 3;
@@ -2341,6 +2377,7 @@ TestUnsignedCompare :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestWhile :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i: s32 = 0;
    sum: f32 = 0;
    while (i < data.i) {
@@ -2351,6 +2388,7 @@ TestWhile :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestWhileBreakContinue :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i: s32 = 0;
    while true {
       i += 1;
@@ -2361,6 +2399,7 @@ TestWhileBreakContinue :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestNestedWhile :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i: s32 = 0;
    while (i < 4) {
       j: s32 = 0;
@@ -2377,6 +2416,7 @@ TestNestedWhile :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestIntegerCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: s32 = -5;
    b := cast(u32) a;
    c := cast(s32) b;
@@ -2391,6 +2431,7 @@ TestIntegerCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestIntToFloatCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := cast(f32) data.i;
    b := cast(f32) data.u;
    v := vectorcast(f32x2, s32x2.{1, 2});
@@ -2401,6 +2442,7 @@ TestIntToFloatCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestVectorIntegerCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := s32x3.{-1, 2, 3};
    b := asuint(a);
    d := asint(u32x4.{1, 2, 3, 4});
@@ -2408,6 +2450,7 @@ TestVectorIntegerCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // a vector cant be cast (see UnsupportedVectorCast): vectorcast converts each component, asfloat, asint, asuint reinterpret the bits
 TestVectorConversions :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i := s32x2.{ data.i, 0x3F80_0000 };
    data.v2 = asfloat(i);                                // OpBitcast: .{ bits of data.i, 1.0 }
    data.v2 += vectorcast(f32x2, i);                     // OpConvertSToF
@@ -2417,12 +2460,14 @@ TestVectorConversions :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBuiltinIds :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(1, 1);
    index := workgroupid.x * 64 + localinvocationid.x;
    data.ints[index] = cast(s32) index;
 } @mesh @64_1_1 @1_1 @triangles
 
 TestSetMeshOutputs :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(3, 1);
    meshvertices[0].position = .{ 0, 0, 0, 1 };
    meshvertices[1].position = .{ 1, 0, 0, 1 };
@@ -2436,11 +2481,13 @@ TestSetMeshOutputs :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // intrinsics take the arguments in the order of the parameters, named arguments are put in their place
 TestSetMeshOutputsNamedArguments :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(primitiveCount = 2, vertexCount = 4);
 } @mesh @1_1_1 @4_2 @triangles
 
 // the per primitive builtins. a fragment shader reads primitiveId as primitiveid
 TestMeshPerPrimitiveBuiltins :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(3, 1);
    meshvertices[0].position = .{ 0, 0, 0, 1 };
    meshvertices[1].position = .{ 1, 0, 0, 1 };
@@ -2453,6 +2500,7 @@ TestMeshPerPrimitiveBuiltins :: (o: [] TestOut, p: [] TestPrim, data: *TestData)
 } @mesh @1_1_1 @3_1 @triangles
 
 TestLocalStruct :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    s: TestInner;
    s.value = data.f;
    s.indices = .{ 1, 2, 3 };
@@ -2462,17 +2510,20 @@ TestLocalStruct :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestStructLiteral :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    t := TestInner.{ data.f, s32x3.{ data.i, data.i, data.i } };
    data.f = t.value;
    data.i = t.indices.z;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBufferStructCopy :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.inner[1] = data.inner[0];
    data.inner.* = data.inner[2];
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBufferStructAccess :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    inner := data.inner[2];
    data.f = inner.value + data.inner[1].value;
    data.inner[0].indices.z = inner.indices.x;
@@ -2480,6 +2531,7 @@ TestBufferStructAccess :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBufferPointerIndexing :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.ints[0] = data.ints[1] + data.ints[data.i];
    data.floats[data.u] = data.floats[0] * 2;
    data.vectors[3] = data.vectors[2];
@@ -2487,6 +2539,7 @@ TestBufferPointerIndexing :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBufferPointers :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    q := *data.f;
    q.* = 2;
    y := q.*;
@@ -2496,6 +2549,7 @@ TestBufferPointers :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestFixedArray :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: [4] f32;
    a[0] = 1;
    a[1] = a[0] + 1;
@@ -2505,6 +2559,7 @@ TestFixedArray :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestFixedArrayLoop :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: [8] s32;
    i: s32 = 0;
    while (i < 8) {
@@ -2515,6 +2570,7 @@ TestFixedArrayLoop :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestFixedArrayOfVectors :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: [3] f32x3;
    a[0] = data.v3;
    a[1].y = 2;
@@ -2522,6 +2578,7 @@ TestFixedArrayOfVectors :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBoolLocals :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    b := true;
    c: bool = false;
    d := data.i < 3;
@@ -2531,37 +2588,45 @@ TestBoolLocals :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestHelperVoid :: (data: *TestData, value: s32) {
+   using spirvIntrinsics;
    data.i = value;
 }
 
 TestHelperVoidEarlyReturn :: (data: *TestData) {
+   using spirvIntrinsics;
    if (data.i < 0) return;
    data.i = 0;
 }
 
 TestHelperAdd :: (a: f32, b: f32) -> f32 {
+   using spirvIntrinsics;
    return a + b;
 }
 
 TestHelperVector :: (a: f32x3, s: f32) -> f32x3 {
+   using spirvIntrinsics;
    return a * f32x3.{s, s, s};
 }
 
 TestHelperNested :: (a: f32, b: f32) -> f32 {
+   using spirvIntrinsics;
    return TestHelperAdd(a, b) * TestHelperAdd(b, a);
 }
 
 TestHelperEarlyReturn :: (a: s32) -> s32 {
+   using spirvIntrinsics;
    if (a < 0) return 0;
    return a;
 }
 
 TestHelperPointer :: (data: *TestData) -> s32 {
+   using spirvIntrinsics;
    data.f = 1;
    return data.i;
 }
 
 TestHelperLoop :: (n: s32) -> s32 {
+   using spirvIntrinsics;
    i: s32 = 0;
    sum: s32 = 0;
    while (i < n) {
@@ -2572,6 +2637,7 @@ TestHelperLoop :: (n: s32) -> s32 {
 }
 
 TestFunctionCalls :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = TestHelperPointer(data);
    TestHelperVoid(data, 3);
    TestHelperVoidEarlyReturn(data);
@@ -2583,15 +2649,18 @@ TestFunctionCalls :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestSharedHelperA :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.f = TestHelperAdd(1, 2);
 } @mesh @1_1_1 @1_1 @triangles
 
 TestSharedHelperB :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    x := TestHelperAdd(v.uv.x, v.uv.y);
    return f32x4.{ x, x, x, 1 };
 } @fragment
 
 TestMathIntrinsics :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := data.v3;
    b := f32x3.{0, 1, 0};
    data.f = dot(a, b) + length(a);
@@ -2603,6 +2672,7 @@ TestMathIntrinsics :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestPowOverloads :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.f = pow(data.f, 2);
    data.v2 = pow(data.v2, f32x2.{2, 2});
    data.v3 = pow(data.v3, f32x3.{2, 2, 2});
@@ -2610,6 +2680,7 @@ TestPowOverloads :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMatrixOps :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    m := data.m4;
    v := m * data.v4;
    n := mul(m, inverse(m));
@@ -2619,6 +2690,7 @@ TestMatrixOps :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMatrix3 :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    m: mat3;
    m[0] = f32x3.{1, 0, 0};
    m[1] = f32x3.{0, 1, 0};
@@ -2627,21 +2699,25 @@ TestMatrix3 :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMeshTransform :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(1, 1);
    meshvertices[localinvocationid.x].position = data.m4 * data.vectors[localinvocationid.x];
 } @mesh @32_1_1 @32_1 @triangles
 
 TestFragmentConstant :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    return f32x4.{ 1, 0, 1, 1 };
 } @fragment
 
 TestFragmentDerivatives :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    d := ddx(v.uv) + ddy(v.uv);
    w := ddx(data.v3) - ddy(data.v3);
    return f32x4.{ d.x, d.y, w.z, 1 };
 } @fragment
 
 TestFragmentTextures :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    a := texture(images[data.i], samplers[data.u], v.uv);
    b := texturelod(images[data.i + 1], samplers[data.u], v.uv, data.f);
    return f32x4.{ a.x + b.y, a.y, a.z, b.w };
@@ -2649,6 +2725,7 @@ TestFragmentTextures :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
 
 // the indices in the heaps instead of the heap accesses
 TestFragmentTextureIndices :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    a := texture(data.u, data.u + 1, v.uv);
    b := texturelod(cast(u32) data.i, data.u, v.uv, data.f);
    c := texturei(data.u, 0, v.uv);
@@ -2657,6 +2734,7 @@ TestFragmentTextureIndices :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x
 } @fragment
 
 TestFragmentBranching :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    color := f32x4.{ 0, 0, 0, 1 };
    if (data.i < 0) {
       color = data.v4;
@@ -2678,6 +2756,7 @@ TestRayPayload :: struct {
 }
 
 TestRgenTraceRay :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payload
    coordinates := s32x2.{ xx launchid.x, xx launchid.y };
    size := launchsize.x * launchsize.y;
@@ -2687,18 +2766,21 @@ TestRgenTraceRay :: (data: *TestRgenData) {
 } @rgen
 
 TestRgenImageIndex :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payload
    TraceRay(data.tlas, .Opaque, 0xFF, 0, 0, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *payload);
    ImageWrite(cast(u32) data.image, .{ 0, 0 }, payload.color);
 } @rgen
 
 TestRgenTraceRayNamedArguments :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payload
    TraceRay(data.tlas, .Opaque, 0xFF, 0, 0, 0, rayDirection = f32x3.{ 0, 0, 1 }, rayOrigin = f32x3.{ 1, 2, 3 }, rayTMax = 500, rayTMin = 0.25, payload = *payload);
    ImageWrite(texel = payload.color, image = images[data.image], coordinate = .{ 0, 0 });
 } @rgen
 
 TestRgenTwoPayloads :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    first: TestRayPayload; @payload
    second: TestRgenPayloadB; @payload
    TraceRay(data.tlas, 1, 0xFF, 0, 0, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *first);
@@ -2710,23 +2792,27 @@ testGlobalPayload: TestRayPayload; @payload
 testGlobalPayloadIn: TestRayPayload; @payloadin
 
 TestRgenGlobalPayload :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    testGlobalPayload.color = f32x4.{ 0, 0, 0, 0 };
    TraceRay(data.tlas, .Opaque, 0xFF, 0, 0, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *testGlobalPayload);
    ImageWrite(images[data.image], .{ 0, 0 }, testGlobalPayload.color);
 } @rgen
 
 TestRmissGlobalPayloadIn :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    testGlobalPayloadIn.hit = false;
    testGlobalPayloadIn.color = f32x4.{ 0, 0, 1, 1 };
 } @rmiss
 
 // a miss shader doesnt have to use a payload
 TestRmissNoPayload :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    data.values[0] = 1;
 } @rmiss
 
 // the hit attributes of a triangle hit are its barycentrics
 TestRchitHitAttributes :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
    attribs: f32x2; @hitattribute
    barycentrics := f32x3.{ 1 - attribs.x - attribs.y, attribs.x, attribs.y };
@@ -2735,6 +2821,7 @@ TestRchitHitAttributes :: (data: *TestRgenData) {
 
 // an any hit shader can ignore the hit (alpha test) or stop the ray
 TestRahit :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
    attribs: f32x2; @hitattribute
    alpha := data.values[primitiveid] * attribs.x;
@@ -2745,6 +2832,7 @@ TestRahit :: (data: *TestRgenData) {
 
 // an intersection shader reports the hits of procedural geometry, the hit attributes are what it wrote
 TestRint :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    attribs: f32x2; @hitattribute
    attribs = f32x2.{ 0.25, 0.5 };
    t := (data.values[0] - objectrayorigin.z) / objectraydirection.z;
@@ -2757,6 +2845,7 @@ TestCallableData :: struct {
 
 // a callable shader gets the data of the caller
 TestRgenExecuteCallable :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    callable: TestCallableData; @callabledata
    callable.value = 2;
    ExecuteCallable(0, *callable);
@@ -2764,12 +2853,14 @@ TestRgenExecuteCallable :: (data: *TestRgenData) {
 } @rgen
 
 TestRcall :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    incoming: TestCallableData; @callabledatain
    incoming.value *= cast(f32) launchid.x;
 } @rcall
 
 // a ray traced inline: a shadow ray from a fragment shader
 TestFragmentRayQuery :: (v: TestOut, p: TestPrim, data: *TestRgenData) -> f32x4 {
+   using spirvIntrinsics;
    q: RayQuery;
    RayQueryInitialize(*q, data.tlas, .Opaque | .TerminateOnFirstHit, 0xFF, f32x3.{ v.uv.x, v.uv.y, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000);
    while RayQueryProceed(*q) {}
@@ -2789,6 +2880,7 @@ TestRayQueryData :: struct {
 
 // every function of a ray query. the committed argument says which intersection (the committed one or the candidate one)
 TestComputeRayQuery :: (data: *TestRayQueryData) {
+   using spirvIntrinsics;
    q: RayQuery;
    RayQueryInitialize(*q, data.tlas, .Opaque, 0xFF, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000);
    while RayQueryProceed(*q) {
@@ -2812,6 +2904,7 @@ TestComputeRayQuery :: (data: *TestRayQueryData) {
 } @compute @1
 
 TestComputeRayQueryPositionFetch :: (data: *TestRayQueryData) {
+   using spirvIntrinsics;
    q: RayQuery;
    RayQueryInitialize(*q, data.tlas, .NoOpaque, 0xFF, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000);
    while RayQueryProceed(*q) {
@@ -2830,6 +2923,7 @@ TestComputeRayQueryPositionFetch :: (data: *TestRayQueryData) {
 
 // the code after a return that isnt in a runtime if is unreachable. its variables must still be declared since the loop after them starts new blocks that use them.
 TestRayQueryAfterReturnHelper :: (data: *TestRayQueryData, $EARLY := false) -> f32 {
+   using spirvIntrinsics;
    #if EARLY {
       return 1;
    }
@@ -2840,6 +2934,7 @@ TestRayQueryAfterReturnHelper :: (data: *TestRayQueryData, $EARLY := false) -> f
 }
 
 TestRayQueryAfterReturn :: (data: *TestRayQueryData) {
+   using spirvIntrinsics;
    data.t = TestRayQueryAfterReturnHelper(data, true) + TestRayQueryAfterReturnHelper(data, false);
 } @compute @1
 
@@ -2859,6 +2954,7 @@ TestHitObjectData :: struct {
 
 // the trace finds the hit, the invocations are reordered by it, then its shader is run
 TestRgenHitObject :: (data: *TestHitObjectData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payload
    attribs: f32x2; @hitobjectattribute
    h: HitObject;
@@ -2886,6 +2982,7 @@ TestRgenHitObject :: (data: *TestHitObjectData) {
 } @rgen
 
 TestRgenHitObjectPositionFetch :: (data: *TestHitObjectData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payload
    h: HitObject;
    HitObjectTraceRay(*h, data.tlas, .Opaque, 0xFF, 0, 1, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *payload);
@@ -2898,6 +2995,7 @@ TestRgenHitObjectPositionFetch :: (data: *TestHitObjectData) {
 
 // the overloads: the hint and its bits
 TestRgenHitObjectReorder :: (data: *TestHitObjectData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payload
    h: HitObject;
    HitObjectTraceRay(*h, data.tlas, .Opaque, 0xFF, 0, 1, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *payload);
@@ -2915,6 +3013,7 @@ testGlobalHitObjectAttributes: f32x2; @hitobjectattribute
 
 // a hit object made without tracing: a miss, nothing, or the hit of a ray query
 TestRgenHitObjectRecord :: (data: *TestHitObjectData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payload
    h: HitObject;
    HitObjectRecordEmpty(*h);
@@ -2931,6 +3030,7 @@ TestRgenHitObjectRecord :: (data: *TestHitObjectData) {
 
 // closest hit and miss shaders can trace into a hit object and run it, they cant reorder
 TestRchitHitObject :: (data: *TestHitObjectData) {
+   using spirvIntrinsics;
    incoming: TestRayPayload; @payloadin
    payload: TestRayPayload; @payload
    h: HitObject;
@@ -2940,6 +3040,7 @@ TestRchitHitObject :: (data: *TestHitObjectData) {
 } @rchit
 
 TestRmissHitObject :: (data: *TestHitObjectData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payload
    h: HitObject;
    HitObjectRecordMiss(*h, .Opaque, 1, worldrayorigin, 0.001, worldraydirection, 1000);
@@ -2951,6 +3052,7 @@ TestRgenPayloadB :: struct {
 }
 
 TestRchit :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
    payload.hit = true;
    payload.color = f32x4.{ data.values[0], 0, 0, 1 };
@@ -2958,6 +3060,7 @@ TestRchit :: (data: *TestRgenData) {
 
 // the positions of the hit triangle come from the acceleration structure (SPV_KHR_ray_tracing_position_fetch)
 TestRchitPositionFetch :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
    p := hittrianglevertexpositions;
    n := normalize(cross(p[1] - p[0], p[2] - p[0]));
@@ -2966,21 +3069,25 @@ TestRchitPositionFetch :: (data: *TestRgenData) {
 } @rchit
 
 TestRahitPositionFetch :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
    if hittrianglevertexpositions[0].y > data.values[0]  IgnoreIntersection();
 } @rahit
 
 TestRmiss :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
    payload.hit = false;
    if (data.image < 0)  payload.color = f32x4.{ 0, 0, 0, 1 };
 } @rmiss
 
 TestCompileTimeConstant :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.f = PI * 2;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestComparisonsSigned :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := data.i;
    b: s32 = 3;
    if (a <  b)  data.ints[0] = 1;
@@ -2995,6 +3102,7 @@ TestComparisonsSigned :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestComparisonsUnsigned :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := data.u;
    b: u32 = 3;
    if (a <  b)  data.ints[0] = 1;
@@ -3007,6 +3115,7 @@ TestComparisonsUnsigned :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestComparisonsFloat :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := data.f;
    if (a <  3)    data.ints[0] = 1;
    if (a >  3)    data.ints[1] = 1;
@@ -3018,6 +3127,7 @@ TestComparisonsFloat :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestComparisonsBool :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := data.i < 3;
    b := data.u < 3;
    if (a == b)  data.ints[0] = 1;
@@ -3025,6 +3135,7 @@ TestComparisonsBool :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestComparisonResultStored :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    bigger := data.f > 1;
    equal := data.i == 2;
    while (data.i != 0) {
@@ -3035,6 +3146,7 @@ TestComparisonResultStored :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestLogicalOperators :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    if (data.i < 3 && data.u > 2)                  data.ints[0] = 1;
    if (data.i < 3 || data.u > 2)                  data.ints[1] = 1;
    if (data.i < 3 && data.u > 2 && data.f > 0)    data.ints[2] = 1;
@@ -3046,6 +3158,7 @@ TestLogicalOperators :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // the right side must only be evaluated when needed. the store into data.ints is a side effect that must not happen if the left side decides.
 TestLogicalShortCircuit :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i: s32 = 0;
    while (i < data.i && data.ints[i] != 0) {
       i += 1;
@@ -3054,12 +3167,14 @@ TestLogicalShortCircuit :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestLogicalNot :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    if !(data.i < 3)  data.i = 0;
    b := !(data.f == 1);
    if (!b && !(data.u > 1))  data.f = 0;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestIntegerDivMod :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = data.i / 2;
    data.i = data.i % 3;
    data.u = data.u / 2;
@@ -3071,6 +3186,7 @@ TestIntegerDivMod :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestCompoundAssignAll :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i: s32 = 100;
    i += 1;
    i -= 2;
@@ -3093,6 +3209,7 @@ TestCompoundAssignAll :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBitwise :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.u = (data.u & 3) | (data.u ^ 0xf0);
    data.i = (data.i & 7) | (data.i ^ 2);
    data.u = ~data.u;
@@ -3100,6 +3217,7 @@ TestBitwise :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestShifts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.u = (data.u << 2) >> 1;
    data.i = (data.i << 3) >> 2;
    amount: u32 = 4;
@@ -3109,6 +3227,7 @@ TestShifts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 // like jai: a shift by the bit size or more is 0 (or all sign bits for >> of a signed value), so a shift by a variable is checked (unless it is ,small).
 // >>,logical is a logical shift of a signed value. a constant is folded the same way.
 TestShiftSemantics :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = data.i >>,logical 1;
    data.i = data.i >> data.u;
    data.i = data.i >>,logical data.u;
@@ -3123,6 +3242,7 @@ TestShiftSemantics :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // two buffer pointers can point to the same memory, like in jai: the variables are AliasedPointer, so b.value is read after a.value is written
 TestBufferPointerAliasing :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := data.inner;
    b := data.inner;
    a.value = 1;
@@ -3130,6 +3250,7 @@ TestBufferPointerAliasing :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBump :: (data: *TestData) -> s32 {
+   using spirvIntrinsics;
    data.i += 1;
    return data.i;
 }
@@ -3138,6 +3259,7 @@ TestPair :: struct { a: s32; b: s32; }
 
 // like jai, the left side of an assignment (its address, and its value for +=) is evaluated before the right side, and the values of a struct literal in the order they are written
 TestEvaluationOrder :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.ints[TestBump(data)] = TestBump(data);
    data.ints[TestBump(data)] += TestBump(data);
    pair := TestPair.{ b = TestBump(data), a = TestBump(data) };
@@ -3146,10 +3268,12 @@ TestEvaluationOrder :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // named return values are stored in the outputs they name (a is location 0), and evaluated in the order of the outputs
 TestFragmentNamedReturns :: (v: TestOut, p: TestPrim, data: *TestData) -> a: f32x4, b: f32x4 {
+   using spirvIntrinsics;
    return b = f32x4.{ 1, 1, 1, 1 }, a = f32x4.{ v.uv.x, 2, 2, 2 };
 } @fragment
 
 TestFloatToIntCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = cast(s32) data.f;
    data.u = cast(u32) data.f;
    a := cast(s64) data.f;
@@ -3159,17 +3283,20 @@ TestFloatToIntCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestTextureLodLiteral :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    a := texturelod(images[data.i], samplers[data.u], v.uv, 2);
    b := texture(images[data.i], samplers[data.u], f32x2.{ 0.5, 0.5 });
    return f32x4.{ a.x + b.x, a.y, a.z, b.w };
 } @fragment
 
 TestTextureInt :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    c := texturei(images[data.i], samplers[data.u], v.uv);
    return f32x4.{ 0, 0, 0, cast(f32) c.w };
 } @fragment
 
 TestU8Literals :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    h: u8 = 200;
    data.u = cast(u32) h;
    data.bytes[0] = 7;
@@ -3178,12 +3305,14 @@ TestU8Literals :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestConstantNestedStructLiteral :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    s := TestInner.{ 3, s32x3.{ 1, 2, 3 } };
    data.f = s.value;
    data.inner.* = s;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestStoreLocalStructToBuffer :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    s := data.inner[0];
    s.value += 1;
    data.inner[1] = s;
@@ -3200,6 +3329,7 @@ TestDefaults :: struct {
 }
 
 TestNamedStructLiteral :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    s := TestInner.{ value = data.f };
    t := TestInner.{ indices = .{ 1, 2, 3 }, value = 2 };
    data.f = s.value + t.value;
@@ -3207,6 +3337,7 @@ TestNamedStructLiteral :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestStructLiteralDefaults :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := TestDefaults.{ b = data.i };
    b := TestDefaults.{};
    d := TestDefaults.{ d = 1, a = data.f };
@@ -3230,6 +3361,7 @@ TestListData :: struct {
 }
 
 TestRecursivePointerType :: (o: [] TestOut, p: [] TestPrim, data: *TestListData) {
+   using spirvIntrinsics;
    node := data.head;
    sum: f32 = 0;
    i: s32 = 0;
@@ -3243,6 +3375,7 @@ TestRecursivePointerType :: (o: [] TestOut, p: [] TestPrim, data: *TestListData)
 
 // break in the outer loop after an inner loop must target the outer loop.
 TestBreakAfterNestedLoop :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i: s32 = 0;
    while (i < 10) {
       j: s32 = 0;
@@ -3259,6 +3392,7 @@ TestBreakAfterNestedLoop :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestIfx :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    one: s32 = 1;
    two: s32 = 2;
    data.i = ifx data.i < 3 then one else two;
@@ -3273,6 +3407,7 @@ TestIfx :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 TEST_STATIC_IF_VALUE :: 2;
 
 TestStaticIf :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    #if true  data.i = 1;
    #if false {
       // not typechecked by jai so this must not reach the backend either
@@ -3288,6 +3423,7 @@ TestStaticIf :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestForRange :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    for 0..3  data.ints[it] = xx it;
    for i: 1..data.i  data.f += cast(f32) i;
    for < 0..data.i  data.ints[it] = xx (it * 2);
@@ -3300,6 +3436,7 @@ TestForRange :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestForFixedArray :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: [4] f32;
    for 0..3  a[it] = cast(f32) it;
    sum: f32 = 0;
@@ -3313,6 +3450,7 @@ TestForFixedArray :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestForArrayView :: (o: [] TestOut, p: [] TestPrim, data: *ArrayShaderData) {
+   using spirvIntrinsics;
    sum: s32 = 0;
    for data.lights  sum += it;
    for < data.lights  sum += it * cast(s32) it_index;
@@ -3320,6 +3458,7 @@ TestForArrayView :: (o: [] TestOut, p: [] TestPrim, data: *ArrayShaderData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestForNested :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    for i: 0..3 {
       for j: 0..3 {
          if (j > i) break;
@@ -3330,17 +3469,20 @@ TestForNested :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMacroAssign :: (v: s32, w: f32 = 3, caller := #scope_caller) #expand {
+   using spirvIntrinsics;
    caller.data.ints[0] = v;
    caller.data.ints[1] = v;
    caller.data.f = w;
 }
 
 TestMacroWrapper :: (d: *TestData, x: s32) #expand {
+   using spirvIntrinsics;
    data := d;
    TestMacroAssign(x + 1);
 }
 
 TestMacroClampPositive :: (x: f32) -> f32 #expand {
+   using spirvIntrinsics;
    if x < 0 return 0;
    if x > 100 {
       return 100;
@@ -3351,16 +3493,19 @@ TestMacroClampPositive :: (x: f32) -> f32 #expand {
 }
 
 TestMacroStoreIfPositive :: (d: *TestData, x: s32) #expand {
+   using spirvIntrinsics;
    if x < 0 return;
    d.i = x;
 }
 
 TestMacroZero :: () -> f32 #expand {
+   using spirvIntrinsics;
    return 0;
 }
 
 // arguments are matched to parameters by name, and default values are used for missing ones.
 TestMacroArguments :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    TestMacroAssign(w = data.f * 2, v = data.i + 1);
    TestMacroAssign(data.i);
    TestMacroAssign(5, 6);
@@ -3368,15 +3513,18 @@ TestMacroArguments :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // an argument is evaluated once even if the parameter is used more than once.
 TestMacroArgumentEvaluatedOnce :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    TestMacroAssign(TestHelperPointer(data));
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMacroNested :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    TestMacroWrapper(data, data.i);
    data.f = MacroDouble(MacroDouble(data.f));
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMacroEarlyReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.f = TestMacroClampPositive(data.f);
    TestMacroStoreIfPositive(data, data.i - 5);
    i: s32 = 0;
@@ -3389,6 +3537,7 @@ TestMacroEarlyReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // caller.x is x of the scope the macro is called from. it is x itself: a value, an lvalue, the base of an access chain, a constant...
 TestMacroCallerScope :: (caller := #scope_caller) #expand {
+   using spirvIntrinsics;
    x := caller.count;
    caller.count = x + 1;
    caller.count += caller.N;
@@ -3405,10 +3554,12 @@ TestMacroCallerScope :: (caller := #scope_caller) #expand {
 
 // a scope can be passed on, the value is found from the scope of the outer macro (caller.value) and the one this is called from (inner.value)
 TestMacroInnerScope :: (outer: Scope, inner := #scope_caller) #expand {
+   using spirvIntrinsics;
    outer.data.i += outer.count + inner.x;
 }
 
 TestMacroScopeAccess :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    N :: 4;
    Local :: struct { a: s32; b: f32; }
    local := Local.{ 1, 2 };
@@ -3420,21 +3571,25 @@ TestMacroScopeAccess :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMacroIncrement :: (p: *s32, amount: s32) #expand {
+   using spirvIntrinsics;
    p.* += amount;
 }
 
 TestMacroLoadEither :: (p: *s32, other: *s32, useOther: bool) -> s32 #expand {
+   using spirvIntrinsics;
    if useOther  p = other;
    return p.*;
 }
 
 TestMacroNextInt :: (p: *s32) -> s32 #expand {
+   using spirvIntrinsics;
    p += 1;
    return p.*;
 }
 
 // a pointer to buffer memory is a variable in the macro, it can be changed
 TestMacroPointerArguments :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    TestMacroIncrement(data.ints, data.i);
    data.i = TestMacroLoadEither(data.ints, *data.inner.indices.y, data.f > 0);
    data.i += TestMacroNextInt(data.ints);
@@ -3442,6 +3597,7 @@ TestMacroPointerArguments :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // a pointer to a workgroup variable is used directly by the macro, spirv doesnt allow storing it
 TestMacroWorkgroupPointer :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    counter: s32; @workgroup
    if localinvocationindex == 0  counter = 0;
    Barrier();
@@ -3452,6 +3608,7 @@ TestIncrement :: (p: *s32, amount: s32) { p.* += amount; }
 
 // a pointer to a workgroup variable can be given to a procedure too
 TestWorkgroupPointerPassed :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    counter: s32; @workgroup
    if localinvocationindex == 0  counter = 0;
    Barrier();
@@ -3468,6 +3625,7 @@ TestPointerArrayData :: struct {
 }
 
 TestPointerArrays :: (o: [] TestOut, p: [] TestPrim, data: *TestPointerArrayData) {
+   using spirvIntrinsics;
    data.ptrs[1].* = 5;
    data.result = data.ptrs[0].* + data.ptrs[1][2];
    data.inners[1].value = 2;
@@ -3483,6 +3641,7 @@ TEST_PRINT_FORMAT :: "constant format %\n";
 
 // DebugPrint is written like jai's print, the specifiers of printf come from the types
 TestDebugPrint :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    DebugPrint("i = %, u = %, f = %\n", data.i, data.u, data.f);
    DebugPrint("v3 = %, v4 = %, positional: %2 %1, then % \% done\n", data.v3, data.v4, data.i);
    DebugPrint("bool % small % big % double % pointer % enum %\n", data.f > 0, cast(u8) data.u, cast(s64) data.i, cast(f64) data.f, data.ints, RayFlags.Opaque);
@@ -3492,6 +3651,7 @@ TestDebugPrint :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // pointer arithmetic moves the address n elements like jai (n * size_of(element)). it is only allowed on buffer memory.
 TestPointerArithmetic :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    q := data.ints + 2;
    q += 1;
    q -= data.i;                         // a signed offset, it can be negative
@@ -3517,6 +3677,7 @@ TestNestedDefaults :: struct {
 
 // a declaration without a value gets the struct defaults (recursively) or zero, like in jai.
 TestDefaultInitialization :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a: TestDefaults;
    b: TestNestedDefaults;
    c: f32;
@@ -3531,6 +3692,7 @@ TestDefaultInitialization :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // a declaration inside a loop is initialized in every iteration.
 TestDeclarationInLoop :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i: s32 = 0;
    while (i < 4) {
       count: s32 = 0;
@@ -3546,6 +3708,7 @@ TestDeclarationInLoop :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestLocalConstant :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SCALE :: 3.0;
    COUNT :: 4;
    data.f *= SCALE;
@@ -3564,6 +3727,7 @@ TestNestedStructData :: struct {
 
 // locals with struct members, copied between locals and to and from a buffer.
 TestNestedStructCopies :: (o: [] TestOut, p: [] TestPrim, data: *TestNestedStructData) {
+   using spirvIntrinsics;
    a: TestNestedNoArray;
    b := a;
    b.inner.a = 2;
@@ -3595,6 +3759,7 @@ TestArrayBufferData :: struct {
 
 // fixed arrays inside structs that are in a buffer need ArrayStride, local ones must not have it.
 TestFixedArraysInBuffer :: (o: [] TestOut, p: [] TestPrim, data: *TestArrayBufferData) {
+   using spirvIntrinsics;
    b := data.buffer;
    b.values[2] = b.values[1] + b.lights[3].a;
    b.colors[1] = b.colors[0];
@@ -3629,23 +3794,27 @@ TestArrayOut :: struct {
 }
 
 TestInterfaceArraysMesh :: (o: [] TestArrayOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(1, 1);
    o[0].weights[1] = data.f;
    o[0].uv = data.v2;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestInterfaceArraysFragment :: (v: TestArrayOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    return f32x4.{ v.weights[0], v.weights[1], v.uv.x, 1 };
 } @fragment
 
 // the mesh outputs are Output variables, a procedure that is given one uses the variable directly (it is not a parameter of the spirv function).
 // the outputs are only written, a mesh shader cant read them.
 TestWriteMeshOutputs :: (o: [] TestArrayOut, v: f32x2) {
+   using spirvIntrinsics;
    o[0].uv = v;
    o[1].weights[1] = v.x;
 }
 
 TestWriteAllMeshOutputs :: (o: [] TestArrayOut, i: s32, v: f32x2) -> f32 {
+   using spirvIntrinsics;
    TestWriteMeshOutputs(o, v); // passed on to another procedure
    o[i] = TestArrayOut.{ .[1, 2], v };
    for * o  it.uv = v;
@@ -3654,11 +3823,13 @@ TestWriteAllMeshOutputs :: (o: [] TestArrayOut, i: s32, v: f32x2) -> f32 {
 
 // the builtin outputs are global variables, they are used directly
 TestWriteBuiltinMeshOutputs :: () {
+   using spirvIntrinsics;
    meshvertices[0].position = .{ 0, 0, 0, 1 };
    meshtriangles[0] = .{ 0, 1, 2 };
 }
 
 TestMeshOutputsInProcedures :: (o: [] TestArrayOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(3, 1);
    TestWriteMeshOutputs(o, data.v2);
    TestWriteMeshOutputs(o, data.v2 * 2);
@@ -3669,17 +3840,20 @@ TestMeshOutputsInProcedures :: (o: [] TestArrayOut, p: [] TestPrim, data: *TestD
 
 // the same procedures are generated again for each entry point
 TestMeshOutputsInProceduresAgain :: (o: [] TestArrayOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(3, 1);
    TestWriteAllMeshOutputs(o, 0, data.v2);
 } @mesh @1_1_1 @3_1 @triangles
 
 // a macro parameter that is given a mesh output is the output too, like a parameter of a procedure.
 TestWriteMeshOutputsMacro :: (o: [] TestArrayOut, v: f32x2) #expand {
+   using spirvIntrinsics;
    o[0].uv = v;
    o[1].weights[1] = v.x;
 }
 
 TestWriteAllMeshOutputsMacro :: (o: [] TestArrayOut, i: s32, v: f32x2) #expand {
+   using spirvIntrinsics;
    TestWriteMeshOutputsMacro(o, v); // passed on to another macro
    TestWriteMeshOutputs(o, v);      // and to a procedure
    o[i] = TestArrayOut.{ .[1, 2], v };
@@ -3688,10 +3862,12 @@ TestWriteAllMeshOutputsMacro :: (o: [] TestArrayOut, i: s32, v: f32x2) #expand {
 
 // a procedure that is given a mesh output gives it to a macro
 TestWriteMeshOutputsThroughMacro :: (o: [] TestArrayOut, v: f32x2) {
+   using spirvIntrinsics;
    TestWriteMeshOutputsMacro(o, v);
 }
 
 TestMeshOutputsInMacros :: (o: [] TestArrayOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(3, 1);
    TestWriteMeshOutputsMacro(o, data.v2);
    TestWriteMeshOutputsMacro(o, data.v2 * 2);
@@ -3708,6 +3884,7 @@ TestSharedInterfaceData :: struct {
 
 // every call of a macro has its own expansion, so the same macro can be given a mesh output in one call and an array in a buffer in another
 TestInterfaceStructInBufferMesh :: (o: [] TestArrayOut, p: [] TestPrim, data: *TestSharedInterfaceData) {
+   using spirvIntrinsics;
    SetMeshOutputs(3, 1);
    TestWriteMeshOutputsMacro(o, data.v2);
    TestWriteMeshOutputsMacro(data.outs, data.v2);
@@ -3718,6 +3895,7 @@ TestInterfaceStructInBufferMesh :: (o: [] TestArrayOut, p: [] TestPrim, data: *T
 } @mesh @1_1_1 @3_1 @triangles
 
 TestInterfaceStructInBufferFragment :: (v: TestArrayOut, p: TestPrim, data: *TestSharedInterfaceData) -> f32x4 {
+   using spirvIntrinsics;
    data.single = v;
    data.outs[0] = v;
    copy := v;
@@ -3727,33 +3905,39 @@ TestInterfaceStructInBufferFragment :: (v: TestArrayOut, p: TestPrim, data: *Tes
 // a view of a fixed array points to it, so the array has to be in a buffer (see GenerateArrayViewOfFixedArray).
 // a workgroup or a local array cant be viewed, a [] parameter that is given one is the array (see BindArrayArguments).
 TestSumArray :: (a: [] f32) -> f32 {
+   using spirvIntrinsics;
    sum: f32;
    for a  sum += it;
    return sum + a[a.count - 1];
 }
 
 TestScaleArray :: (a: [] f32, scale: f32) {
+   using spirvIntrinsics;
    for * a  it.* *= scale;
    for i: 0..a.count - 1  a[i] += 1;
 }
 
 // a parameter that is given a workgroup array is given it in every call, these are only called with it
 TestSumWorkgroupArray :: (a: [] f32) -> f32 {
+   using spirvIntrinsics;
    return TestSumArrayAgain(a); // passed on to another procedure
 }
 
 TestSumArrayAgain :: (a: [] f32) -> f32 {
+   using spirvIntrinsics;
    sum: f32;
    for a  sum += it;
    return sum + a[a.count - 1];
 }
 
 TestScaleWorkgroupArray :: (a: [] f32, scale: f32) {
+   using spirvIntrinsics;
    for * a  it.* *= scale;
    for i: 0..a.count - 1  a[i] += 1;
 }
 
 TestScaleArrayMacro :: (a: [] f32, scale: f32) -> s64 #expand {
+   using spirvIntrinsics;
    for * a  it.* *= scale;
    a[0] = scale;
    return a.count;
@@ -3773,6 +3957,7 @@ TestFixedArrayViewBuffer :: struct {
 testWorkgroupValues: [8] f32; @workgroup
 
 TestFixedArrayViews :: (o: [] TestOut, p: [] TestPrim, data: *TestFixedArrayViewData) {
+   using spirvIntrinsics;
    SetMeshOutputs(1, 1);
    b := data.buffer;
 
@@ -3801,6 +3986,7 @@ TestFixedArrayViews :: (o: [] TestOut, p: [] TestPrim, data: *TestFixedArrayView
 } @mesh @1_1_1 @1_1 @triangles
 
 TestCountOutputs :: (o: [] TestOut) -> s64 {
+   using spirvIntrinsics;
    return o.count;
 }
 
@@ -3821,6 +4007,7 @@ TestMatrixArrayData :: struct {
 
 // a member that is an array of matrices needs ColMajor and MatrixStride like a matrix member. whole arrays are copied out of a buffer and back.
 TestMatrixArraysInBuffer :: (o: [] TestOut, p: [] TestPrim, data: *TestMatrixArrayData) {
+   using spirvIntrinsics;
    b := data.buffer;
    matrices := b.matrices;
    normals := b.normals;
@@ -3859,6 +4046,7 @@ TestAlignmentData :: struct {
 
 // loads and stores of a whole struct use the alignment of the struct, which comes from #align of its members.
 TestAlignment :: (o: [] TestOut, p: [] TestPrim, data: *TestAlignmentData) {
+   using spirvIntrinsics;
    x := data.aligned[1];
    x.c = 2;
    data.aligned[0] = x;
@@ -3870,6 +4058,7 @@ TestAlignment :: (o: [] TestOut, p: [] TestPrim, data: *TestAlignmentData) {
 
 // vector op scalar: the scalar is broadcast to a vector
 TestBroadcastFloat :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    v := data.v3;
    s := data.f;
    a := v + s;
@@ -3890,6 +4079,7 @@ TestBroadcastFloat :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestBroadcastInt :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    i := s32x3.{ 1, 2, 3 };
    u := u32x4.{ 1, 2, 3, 4 };
    a := i + data.i;
@@ -3906,6 +4096,7 @@ TestBroadcastInt :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestVectorOperators :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a := data.v4 + data.v4 * data.v4 - data.v4 / data.v4;
    b := -data.v4;
    i := s32x2.{ 1, 2 };
@@ -3922,6 +4113,7 @@ TestRayBuiltinsData :: struct {
 
 // all the builtins available in a closest hit shader
 TestRchitBuiltins :: (data: *TestRayBuiltinsData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
 
    hitPosition := worldrayorigin + worldraydirection * raytmax;
@@ -3938,6 +4130,7 @@ TestRchitBuiltins :: (data: *TestRayBuiltinsData) {
 
 // all the builtins available in a miss shader
 TestRmissBuiltins :: (data: *TestRayBuiltinsData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
 
    direction := worldraydirection;
@@ -3949,6 +4142,7 @@ TestRmissBuiltins :: (data: *TestRayBuiltinsData) {
 
 // integer switches become an OpSwitch, #through is its fallthrough
 TestSwitchInt :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    r: s32;
    if data.i == {
       case 1;  r = 10;
@@ -3985,6 +4179,7 @@ TestSwitchInt :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // floats and bools cant be the selector of OpSwitch. the index of the case is selected and switched on instead
 TestSwitchFloatBool :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    r: s32;
    if data.f == {
       case 1.5; r += 4;
@@ -4018,12 +4213,14 @@ TestEnumDefaults :: struct {
 }
 
 TestPickMode :: (m: TestMode) -> s32 {
+   using spirvIntrinsics;
    if m == .B return 1;
    return 2;
 }
 
 // an enum is its integer type. its values are constants
 TestEnum :: (o: [] TestOut, p: [] TestPrim, data: *TestEnumData) {
+   using spirvIntrinsics;
    m := data.mode;
    r: s32;
    if m == {
@@ -4048,6 +4245,7 @@ TestEnum :: (o: [] TestOut, p: [] TestPrim, data: *TestEnumData) {
 
 // casts to bool are comparisons with zero (or null), casts from bool select 1 or 0
 TestBoolCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    r: s32;
    if cast(bool) data.i      r += 1;
    if cast(bool) data.f      r += 2;
@@ -4077,6 +4275,7 @@ TestConstantDefaults :: struct {
 
 // the jai compiler doesnt fold constant expressions, the backend evaluates them so they become spirv constants
 TestConstantExpressions :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    L :: 7 << 2;
    data.i = TEST_N + TEST_M + L + TEST_NEG;
    data.f = TEST_F + TEST_HALF;
@@ -4108,6 +4307,7 @@ TestConstantExpressions :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestDeferHelper :: (data: *TestData) -> s32 {
+   using spirvIntrinsics;
    r: s32 = 1;
    defer data.i += r;
    if data.f > 0 return r * 2;   // the value is evaluated before the defers run
@@ -4116,12 +4316,14 @@ TestDeferHelper :: (data: *TestData) -> s32 {
 }
 
 TestDeferMacro :: (data: *TestData, caller := #scope_caller) #expand {
+   using spirvIntrinsics;
    defer data.i += 1000;                   // when the macro ends
    defer,scope(caller) data.i += 2000;     // when the scope the macro is called from ends
    data.i += 1;
 }
 
 TestDeferMacroEarlyReturn :: (data: *TestData) -> s32 #expand {
+   using spirvIntrinsics;
    defer data.i += 3;
    if data.f > 1 return 7;
    return 9;
@@ -4129,6 +4331,7 @@ TestDeferMacroEarlyReturn :: (data: *TestData) -> s32 #expand {
 
 // a deferred block is generated at every exit of its scope: the end of the block, return, break and continue
 TestDefer :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    defer data.i *= 2;
    {
       defer data.i += 7;
@@ -4160,12 +4363,14 @@ TestDefer :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // defer,scope(caller) before the first return of a macro that returns early. it is reached whichever return is taken
 TestDeferMacroScopedEarlyReturn :: (data: *TestData, caller := #scope_caller) -> s32 #expand {
+   using spirvIntrinsics;
    defer,scope(caller) data.i += 5;
    if data.f > 1 return 7;
    return 9;
 }
 
 TestDeferScopedEarlyReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    {
       x := TestDeferMacroScopedEarlyReturn(data);
       data.f = cast(f32) x;
@@ -4175,6 +4380,7 @@ TestDeferScopedEarlyReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // a return from a ray tracing shader
 TestRgenEarlyReturn :: (data: *TestRayBuiltinsData) {
+   using spirvIntrinsics;
    defer data.uints[1] = 2;
    if launchid.x > 4 return;
    data.uints[0] = launchid.y;
@@ -4182,6 +4388,7 @@ TestRgenEarlyReturn :: (data: *TestRayBuiltinsData) {
 
 // spirv can only break out of the innermost loop. exits to outer loops are stored in a variable and done one loop at a time (see GenerateLoopExit)
 TestLabeledBreakContinue :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    for i: 0..3 {
       defer data.f += 1;
       for j: 0..3 {
@@ -4209,6 +4416,7 @@ TestLabeledBreakContinue :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMacroReturnInLoop :: (x: s32) -> s32 #expand {
+   using spirvIntrinsics;
    i: s32 = 0;
    while (i < 10) {
       if (i == x) return i;
@@ -4218,6 +4426,7 @@ TestMacroReturnInLoop :: (x: s32) -> s32 #expand {
 }
 
 TestMacroReturnInNestedLoops :: (data: *TestData, x: s32) -> s32 #expand {
+   using spirvIntrinsics;
    for i: 0..3 {
       for j: 0..3 {
          defer data.f += 1;
@@ -4229,27 +4438,32 @@ TestMacroReturnInNestedLoops :: (data: *TestData, x: s32) -> s32 #expand {
 
 // a macro with a return in a loop is a loop that is exited from inside the loop
 TestMacroReturnFromLoop :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = TestMacroReturnInLoop(data.i);
    for 0..2  data.i += TestMacroReturnInNestedLoops(data, xx it);
 } @mesh @1_1_1 @1_1 @triangles
 
 TestTwoValues :: (x: s32) -> s32, f32 {
+   using spirvIntrinsics;
    if x > 3 return x * 2, 1.5;
    return x, 2.0;
 }
 
 TestThreeValues :: (x: s32) -> count: s32, inner: TestInner, p: *s32 {
+   using spirvIntrinsics;
    inner: TestInner;
    inner.indices.x = x;
    return x + 1, inner, null;
 }
 
 TestNamedArguments :: (a: s32, b: s32 = 7, c: f32 = 1) -> s32 {
+   using spirvIntrinsics;
    return a + b + cast(s32) c;
 }
 
 // a procedure with more than one return value returns a struct of them
 TestMultipleReturnValues :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a, b := TestTwoValues(data.i);
    c, inner, pointer := TestThreeValues(a);
    data.inner.* = inner;
@@ -4269,17 +4483,20 @@ TestMultipleReturnValues :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestMakeInner :: (x: s32) -> TestInner {
+   using spirvIntrinsics;
    inner: TestInner;
    inner.indices.y = x;
    return inner;
 }
 
 TestGetInts :: (data: *TestData) -> *s32 {
+   using spirvIntrinsics;
    return data.ints;
 }
 
 // a returned struct is converted to the decorationless copy of it when it is stored in a local variable. a returned pointer is PhysicalStorageBuffer
 TestStructAndPointerReturns :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    inner := TestMakeInner(3);
    data.inner.* = TestMakeInner(4);
    data.i = TestMakeInner(5).indices.y + inner.indices.y;
@@ -4296,6 +4513,7 @@ TestTwice :: (x: $T) -> T { return x * 2; }
 
 // the compiler gives the polymorphed procedures and the code #insert inserts
 TestPolymorphicAndInsert :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = TestSum(data.i, 3);
    data.f = TestSum(data.f, 1.5);
    data.v3 = TestSum(data.v3, data.v3);
@@ -4307,6 +4525,7 @@ TestPolymorphicAndInsert :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 TestRange :: struct { from: s32; to: s32; }
 
 for_expansion :: (r: TestRange, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand {
+   using spirvIntrinsics;
    i := r.from;
    while i < r.to {
       defer i += 1;
@@ -4319,6 +4538,7 @@ for_expansion :: (r: TestRange, body: Code, flags: For_Flags, iterators: Scope, 
 
 // the compiler gives the expansion of for_expansion with the body inserted. a local type declaration is not a value
 TestForExpansion :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    Local :: struct { a: s32; b: f32; }
    l: Local;
    r := TestRange.{ 2, data.i };
@@ -4332,6 +4552,7 @@ TestForExpansion :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // a return in the body of a for loop that has a for_expansion returns from the procedure, not from the for_expansion: data.f = 1 doesnt run if it returns
 TestForExpansionReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    defer data.u = 2;
    for TestRange.{ 0, 4 } {
       if it == data.i  return;
@@ -4340,6 +4561,7 @@ TestForExpansionReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @1_1_1 @1_1 @triangles
 
 TestReturnFromMacroLoop :: (data: *TestData) -> s32 #expand {
+   using spirvIntrinsics;
    defer data.u = 3;
    for TestRange.{ 0, 4 } {
       if it == data.i  return 20;   // returns from the macro (the loop is written in it)
@@ -4350,32 +4572,38 @@ TestReturnFromMacroLoop :: (data: *TestData) -> s32 #expand {
 
 // the returns of the body of a for loop and of code inserted in a macro return from the macro they are written in
 TestMacroReturnFromInsertedCode :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = TestReturnFromMacroLoop(data);
    data.f = 1;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestInsertCode :: (data: *TestData, body: Code) #expand {
+   using spirvIntrinsics;
    #insert body;
    data.i = 1;
 }
 
 TestPassCode :: (data: *TestData, body: Code) #expand {
+   using spirvIntrinsics;
    TestInsertCode(data, body);
    data.ints[1] = 1;
 }
 
 // code written in the procedure returns from the procedure, even if it is given through more than one macro
 TestInsertedCodeReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    TestPassCode(data, #code { if data.ints[2] > 0  return; });
    data.f = 1;
 } @mesh @1_1_1 @1_1 @triangles
 
 // the defers of inserted code run at the end of the insert, like a block: data.i = 2, then data.i = 1
 TestInsertDefer :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    TestInsertCode(data, #code { defer data.i = 2; data.ints[1] = 3; });
 } @mesh @1_1_1 @1_1 @triangles
 
 TestInvokerReturnMacro :: (data: *TestData) #expand {
+   using spirvIntrinsics;
    defer data.u = 4;
    if data.i > 0  return,invoker;
    data.i = 7;
@@ -4383,11 +4611,13 @@ TestInvokerReturnMacro :: (data: *TestData) #expand {
 
 // return,invoker returns from the procedure (after the defers of the macro): data.f = 1 doesnt run if it returns
 TestReturnInvoker :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    TestInvokerReturnMacro(data);
    data.f = 1;
 } @mesh @1_1_1 @1_1 @triangles
 
 TestScopeMacro :: (data: *TestData) -> Scope #expand {
+   using spirvIntrinsics;
    x := data.i;
    data.ints[1] = 5;
    s :: #scope_make(#scope_parent());
@@ -4396,12 +4626,14 @@ TestScopeMacro :: (data: *TestData) -> Scope #expand {
 }
 
 TestConstantMacro :: (data: *TestData) -> s32 #expand {
+   using spirvIntrinsics;
    data.ints[2] = 6;
    return,macro_constant 3;
 }
 
 // using a scope a macro returns (the macro runs there) and a constant a macro returns (the macro runs where the constant is declared, once)
 TestMacroConstant :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    using TestScopeMacro(data);
    data.u = xx x;
    c :: TestConstantMacro(data);
@@ -4414,6 +4646,7 @@ TEST_INNER_TABLE  :: TestInner.[.{ 1, .{ 1, 2, 3 } }, .{ 2, .{ 4, 5, 6 } }];
 
 // constant arrays dont exist in memory, they are put in a variable when they are indexed
 TestArrayLiterals :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = TEST_TABLE[data.i] + TEST_TABLE[2] + TEST_TABLE.count;
    data.f = TEST_VECTOR_TABLE[data.i].y + TEST_INNER_TABLE[data.i].value;
    for TEST_TABLE  data.i += it;
@@ -4445,6 +4678,7 @@ TestUsingData :: struct {
 
 // a member of a member that is marked with using is accessed through it. using statements bring the members in scope
 TestUsing :: (o: [] TestOut, p: [] TestPrim, data: *TestUsingData) {
+   using spirvIntrinsics;
    m: TestUsingMid;
    m.id = 3;
    m.pos.y = 2;
@@ -4477,6 +4711,7 @@ TestTouchInner :: (inner: *TestInner) { inner.value += 1; }
 
 // it of a for * loop is the address of the element, it is not a variable (a pointer to a local variable cant be stored in spirv)
 TestForPointer :: (o: [] TestOut, p: [] TestPrim, data: *TestForPointerData) {
+   using spirvIntrinsics;
    for * data.inners {
       it.value = 3;
       it.indices.x += xx it_index;
@@ -4500,6 +4735,7 @@ TestBumpFloat :: (x: *f32, amount: f32) { x.* += amount; }
 
 // a procedure that is given a pointer passes it on, it is still the variable
 TestTouchInnerTwice :: (inner: *TestInner) {
+   using spirvIntrinsics;
    TestTouchInner(inner);
    TestBumpFloat(*inner.value, 2);
 }
@@ -4509,6 +4745,7 @@ TestSumInline :: inline (v: *f32x3) -> f32 { return v.x + v.y + v.z; }
 // a pointer to a local variable can be given to a procedure. the variable itself is passed,
 // a pointer into it (a member, an element, the it of a for * loop) is copied to a new variable and copied back after the call
 TestPointerToLocalPassed :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    inner: TestInner;
    TestTouchInner(*inner);
    TestTouchInnerTwice(*inner);
@@ -4526,6 +4763,7 @@ TestMacroTouchInner :: (inner: *TestInner) #expand { TestTouchInner(inner); }
 
 // a pointer parameter of a macro that is given a local can be given to a procedure
 TestMacroPointerToLocalPassed :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    inner: TestInner;
    TestMacroTouchInner(*inner);
    data.f = inner.value;
@@ -4533,6 +4771,7 @@ TestMacroPointerToLocalPassed :: (o: [] TestOut, p: [] TestPrim, data: *TestData
 
 // the same procedures are given buffer pointers in another entry point
 TestBufferPointerPassed :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    TestTouchInnerTwice(data.inner);
    TestBumpFloat(*data.f, 1);
    data.f += TestSumInline(*data.v3);
@@ -4549,6 +4788,7 @@ TestComputeData :: struct {
 
 // the workgroup size note is like the one of mesh shaders. the builtins are only declared if they are used
 TestCompute :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    index := globalinvocationid.x;
    if index >= data.count return;
    data.values[index] *= 2;
@@ -4557,6 +4797,7 @@ TestCompute :: (data: *TestComputeData) {
 
 // workgroup variables are shared by the invocations of a workgroup. they are not initialized
 TestComputeWorkgroup :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    cache: [64] f32; @workgroup
    counter: u32; @workgroup
 
@@ -4581,6 +4822,7 @@ TestComputeWorkgroup :: (data: *TestComputeData) {
 
 // the cost of a pixel as a heatmap: the subgroup clock at the start and at the end of the shader
 TestFragmentClock :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    start := SubgroupClock();
    x: f32 = 0;
    for 0..data.i - 1  x += sin(cast(f32) it);
@@ -4590,6 +4832,7 @@ TestFragmentClock :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
 } @fragment
 
 TestComputeDeviceClock :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    before := DeviceClock();
    data.values[globalinvocationid.x] *= 2;
    data.big = cast(s64) (DeviceClock() - before);
@@ -4606,6 +4849,7 @@ TestFloatAtomicsData :: struct {
 
 // float add, min and max need their extensions, exchange is core. on workgroup variables and buffer memory
 TestComputeFloatAtomics :: (data: *TestFloatAtomicsData) {
+   using spirvIntrinsics;
    partial: f32; @workgroup
 
    if localinvocationindex == 0  partial = 0;
@@ -4638,6 +4882,7 @@ TestAtomicHashTableData :: struct {
 // a hash table insert. most invocations find their key with the load and dont touch the slot with the compare exchange. load and store are on every type.
 // the key is published with release and read with acquire, so a reader that sees a key also sees what was written before it
 TestComputeAtomicLoadStore :: (data: *TestAtomicHashTableData) {
+   using spirvIntrinsics;
    inserted: u32; @workgroup
    if localinvocationindex == 0  AtomicStore(*inserted, 0);
    Barrier();
@@ -4670,6 +4915,7 @@ TestComputeAtomicLoadStore :: (data: *TestAtomicHashTableData) {
 testGlobalCache: [64] f32; @workgroup
 
 TestComputeGlobalWorkgroup :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    testGlobalCache[localinvocationindex] = data.values[globalinvocationid.x];
    Barrier();
    if localinvocationindex == 0  data.values[0] = testGlobalCache[63];
@@ -4686,6 +4932,7 @@ TestSubgroupData :: struct {
 
 // the subgroup operations, every family of them
 TestSubgroups :: (data: *TestSubgroupData) {
+   using spirvIntrinsics;
    active := data.values[globalinvocationid.x] > 0;
    data.u = subgroupsize + subgroupinvocationid + numsubgroups + subgroupid;
    if SubgroupElect()  data.i = 1;
@@ -4707,6 +4954,7 @@ TestSubgroups :: (data: *TestSubgroupData) {
 
 // a ballot compacts the visible ones (the usual way to cull in a mesh shader)
 TestMeshSubgroups :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    visible := data.floats[localinvocationindex] > 0;
    mask := SubgroupBallot(visible);
    index := SubgroupBallotExclusiveBitCount(mask);
@@ -4716,6 +4964,7 @@ TestMeshSubgroups :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // mesh shaders have workgroups too
 TestMeshWorkgroup :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    shared: [32] s32; @workgroup
    shared[localinvocationindex] = data.ints[globalinvocationid.x];
    Barrier();
@@ -4738,6 +4987,7 @@ TestIntrinsicData :: struct {
 
 // the math intrinsics have the names of hlsl. every overload of them
 TestHlslIntrinsics :: (data: *TestIntrinsicData) {
+   using spirvIntrinsics;
    f := data.f;
    v3 := data.v3;
    v4 := data.v4;
@@ -4767,6 +5017,7 @@ TestHlslIntrinsics :: (data: *TestIntrinsicData) {
 
 // the bits of integers, bitcasts and packing
 TestBitIntrinsics :: (data: *TestIntrinsicData) {
+   using spirvIntrinsics;
    data.u = asuint(data.f) + asuint(data.i) + countbits(data.u) + reversebits(data.u) + firstbitlow(data.u) + firstbithigh(data.u);
    data.i = asint(data.f) + asint(data.u) + firstbithigh(data.i) + firstbitlow(data.i) + countbits(data.i) + reversebits(data.i);
    data.f = asfloat(data.u) + asfloat(data.i);
@@ -4777,12 +5028,14 @@ TestBitIntrinsics :: (data: *TestIntrinsicData) {
 } @compute @1
 
 TestFragmentSubgroups :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    lanes := cast(f32) subgroupsize;
    return f32x4.{ SubgroupAdd(v.uv.x) / lanes, cast(f32) subgroupinvocationid, SubgroupMax(v.uv.y), 1 };
 } @fragment
 
 // the fragment builtins that are read and the ones that are written
 TestFragmentBuiltinsReadWrite :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    fragdepth = barycoord.x * 0.5 + barycoordnoperspective.y * 0.5;
    samplemask = samplemaskin & 1;
    return f32x4.{ cast(f32) primitiveid, barycoord.x, barycoord.y, fragdepth };
@@ -4790,12 +5043,14 @@ TestFragmentBuiltinsReadWrite :: (v: TestOut, p: TestPrim, data: *TestData) -> f
 
 // derivatives only exist in fragment shaders
 TestHlslDerivatives :: (v: TestOut, p: TestPrim, data: *TestIntrinsicData) -> f32x4 {
+   using spirvIntrinsics;
    data.f = ddx(data.f) + ddy(data.f) + fwidth(data.f);
    return fwidth(data.v4) + ddx(data.v4);
 } @fragment
 
 // discard() lets the invocation keep running as a helper (derivatives stay valid). the fragment builtins are only declared if they are used
 TestFragmentDiscardAndBuiltins :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    c := f32x4.{ v.uv.x, v.uv.y, 0, 1 };
    if c.w < data.f  discard();
    if !frontfacing  c.x = 1;
@@ -4808,6 +5063,7 @@ TestLinePrimitive :: struct { id: s32; }
 
 // the primitive indices of the topology of the mesh shader: meshpoints, meshlines or meshtriangles
 TestMeshLines :: (o: [] TestOut, p: [] TestLinePrimitive, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(2, 1);
    meshvertices[0].position = .{ 0, 0, 0, 1 };
    meshvertices[1].position = .{ 1, 1, 0, 1 };
@@ -4816,6 +5072,7 @@ TestMeshLines :: (o: [] TestOut, p: [] TestLinePrimitive, data: *TestData) {
 } @mesh @1 @2_1 @lines
 
 TestMeshPoints :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    SetMeshOutputs(1, 1);
    meshvertices[0].position = .{ 0, 0, 0, 1 };
    meshvertices[0].pointSize = 4;
@@ -4833,6 +5090,7 @@ TestTextureData :: struct {
 }
 
 TestTextureFunctions :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
+   using spirvIntrinsics;
    c := texturebias(images[data.image], samplers[data.sampler], v.uv, 0.5);
    c += texturegrad(images[data.image], samplers[data.sampler], v.uv, ddx(v.uv), ddy(v.uv));
    c += texturegather(images[data.image], samplers[data.sampler], v.uv, 1);   // the component must be a constant
@@ -4846,6 +5104,7 @@ TestTextureFunctions :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32
 
 // the indices in the heaps instead of the heap accesses. the indices are u32, the s32 ones are cast.
 TestTextureIndexFunctions :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
+   using spirvIntrinsics;
    image   := cast(u32) data.image;
    sampler := cast(u32) data.sampler;
    c := texturebias(image, sampler, v.uv, 0.5);
@@ -4860,6 +5119,7 @@ TestTextureIndexFunctions :: (v: TestOut, p: TestPrim, data: *TestTextureData) -
 } @fragment
 
 TestTextureNamedArguments :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
+   using spirvIntrinsics;
    c := texture(uv = v.uv, sampler = samplers[data.sampler], image = images[data.image]);
    c += texturelod(lod = data.f, uv = v.uv, image = images[data.image], sampler = samplers[data.sampler]);
    c += texturegrad(images[data.image], samplers[data.sampler], ddy = ddy(v.uv), ddx = ddx(v.uv), uv = v.uv);
@@ -4869,6 +5129,7 @@ TestTextureNamedArguments :: (v: TestOut, p: TestPrim, data: *TestTextureData) -
 
 // the operands of a sampling function can branch (&& and ||). spirv requires the sampled image to be in the block it is used in, so it is made after them
 TestTextureBranchingOperands :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
+   using spirvIntrinsics;
    c := texturebias(images[data.image], samplers[data.sampler], v.uv, cast(f32) (data.f > 0 && data.count > 0));
    c += texturelod(images[data.image], samplers[data.sampler], v.uv, cast(f32) (data.f > 0 || data.count > 0));
    c += texture(images[data.image], samplers[data.sampler], ifx data.f > 0 && data.count > 0 then v.uv else ddx(v.uv));
@@ -4878,6 +5139,7 @@ TestTextureBranchingOperands :: (v: TestOut, p: TestPrim, data: *TestTextureData
 
 // 3D, cube and 2D array images. the name of the 2D function + 3d, cube or array
 TestTextureKinds :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
+   using spirvIntrinsics;
    uvw := f32x3.{ v.uv.x, v.uv.y, data.f };
    c := texture3d(images[data.image], samplers[data.sampler], uvw);
    c += texturelod3d(images[data.image], samplers[data.sampler], uvw, 1) + texturebias3d(images[data.image], samplers[data.sampler], uvw, 0.5);
@@ -4904,6 +5166,7 @@ TestTextureKinds :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
 
 // multisampled 2D images: one sample of a texel. the sample index takes the place of the lod
 TestTexelFetchMultisampled :: (data: *TestTextureData) {
+   using spirvIntrinsics;
    coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
    c := f32x4.{};
    for 0..3  c += texelfetchms(images[data.image], coordinate, xx it);
@@ -4915,11 +5178,13 @@ TestTexelFetchMultisampled :: (data: *TestTextureData) {
 } @compute @8_8
 
 TestStorageImageOffsetReadWrite :: (data: *TestTextureData) {
+   using spirvIntrinsics;
    coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
    ImageWrite(cast(u32) data.storage, coordinate, ImageRead(cast(u32) data.storage, coordinate));
 } @compute @8_8
 
 TestStorageImageReadWrite :: (data: *TestTextureData) {
+   using spirvIntrinsics;
    c := texturegrad(images[data.image], samplers[data.sampler], .{ 0, 0 }, .{ 0, 0 }, .{ 1, 1 });
    coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
    ImageWrite(images[data.storage], coordinate, ImageRead(images[data.storage], coordinate) + c);
@@ -4940,6 +5205,7 @@ TestSmallAndDoubleData :: struct {
 
 // s8, s16, u16 and f64 and their vectors. Int16 and Float64 are only declared if they are used
 TestSmallIntegersAndDoubles :: (data: *TestSmallAndDoubleData) {
+   using spirvIntrinsics;
    a: s8 = -3;
    b: s16 = -300;
    c: u16 = 60000;
@@ -4972,6 +5238,7 @@ TestGetLoopView :: (data: *TestLoopSemanticsData) -> [] s32 { return data.view; 
 
 // the loops behave like the cpu backend of jai
 TestForSemantics :: (o: [] TestOut, p: [] TestPrim, data: *TestLoopSemanticsData) {
+   using spirvIntrinsics;
    // it of a for * loop is computed at the start of the iteration. changing it_index or the array doesnt change it
    for * data.view {
       before := it.*;
@@ -5012,6 +5279,7 @@ TestHashData :: struct {
 
 // constants are compared by their bits (0.0 and -0.0 are different constants, NaN is equal to itself), a variant that is not distinct is its type
 TestConstantBitsAndVariants :: (data: *TestHashData) {
+   using spirvIntrinsics;
    h: TestHandle = data.handle;
    data.u = h + data.u;
 
@@ -5028,43 +5296,51 @@ TestByValueStruct :: struct {
 }
 
 TestByValueLuminance :: (c: f32x3) -> f32 {
+   using spirvIntrinsics;
    return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
 }
 
 TestByValueMembers :: (s: TestByValueStruct, i: s32) -> f32 {
+   using spirvIntrinsics;
    sum := s.color.y + s.inner.value + xx s.inner.indices.z + s.table[2] + s.table[i];
    for s.table  sum += it;
    return sum;
 }
 
 TestByValueArray :: (a: [4] f32, i: s32) -> f32 {
+   using spirvIntrinsics;
    sum := a[1] + a[i];
    for a  sum += it;
    return sum;
 }
 
 TestByValueReturnArray :: (f: f32) -> [4] f32 {
+   using spirvIntrinsics;
    result: [4] f32;
    result[0] = f;
    return result;
 }
 
 TestMacroRandom :: (state: *u32) -> f32 #expand {
+   using spirvIntrinsics;
    state.* = state.* * 747796405 + 2891336453;
    return cast(f32) (state.* >> 8) * 5.9604645e-8;
 }
 
 TestMacroRandomTwice :: (state: *u32) -> f32 #expand {
+   using spirvIntrinsics;
    return TestMacroRandom(state) + TestMacroRandom(state);
 }
 
 TestMacroSetInner :: (inner: *TestInner, value: f32) #expand {
+   using spirvIntrinsics;
    inner.value = value;
    inner.indices.y += 1;
 }
 
 // the address of a local variable can be the argument of a pointer parameter of a macro, the macro uses the pointer directly
 TestMacroLocalPointer :: (data: *TestData) {
+   using spirvIntrinsics;
    rng: u32 = data.u;
    data.f = TestMacroRandom(*rng) + TestMacroRandomTwice(*rng);
 
@@ -5079,6 +5355,7 @@ TestMacroLocalPointer :: (data: *TestData) {
 
 // the members and elements of parameters that are passed by value (vectors, structs, arrays) can be read
 TestByValueParameters :: (data: *TestData) {
+   using spirvIntrinsics;
    s: TestByValueStruct;
    s.color = data.v3;
    s.inner = data.inner.*;
@@ -5087,21 +5364,25 @@ TestByValueParameters :: (data: *TestData) {
 } @compute @1
 
 TestByValuePointerMembers :: (d: TestData, i: s32) -> f32 {
+   using spirvIntrinsics;
    d.floats[i] = 1;
    d.inner[i].indices.y = 2;
    return d.floats[i * 3] + d.floats.* + xx d.ints[1] + d.inner.value + d.inner[1].value + xx d.inner[i].indices.z;
 }
 
 TestReturnPointer :: (data: *TestData) -> *f32 {
+   using spirvIntrinsics;
    return data.floats;
 }
 
 TestReturnInner :: (data: *TestData) -> *TestInner {
+   using spirvIntrinsics;
    return data.inner;
 }
 
 // the pointer members of a struct parameter that is passed by value, and returned pointers, can be indexed and dereferenced
 TestByValuePointerParameter :: (data: *TestData) {
+   using spirvIntrinsics;
    data.f = TestByValuePointerMembers(data.*, data.i) + TestReturnPointer(data)[data.i] + TestReturnInner(data).value + TestReturnInner(data)[1].value;
    TestReturnPointer(data)[2] = data.f;
    TestReturnInner(data).indices.x = 3;
@@ -5127,18 +5408,22 @@ TestTaskPayload :: struct {
 testGlobalTaskPayload: TestTaskPayload; @taskpayload
 
 TestTaskNoPayload :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    EmitMeshTasks(1, 1, 1);
 } @task @1
 
 TestTaskLiteralsAndRuntimeCounts :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    EmitMeshTasks(data.count, data.values[0] + 1, 1);
 } @task @32_2_1
 
 TestTaskNamedArguments :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    EmitMeshTasks(groupCountZ = 1, groupCountX = data.count, groupCountY = 2);
 } @task @32
 
 TestTaskLocalPayload :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    payload.ids[localinvocationid.x] = data.values[localinvocationid.x];
    payload.count = data.count;
@@ -5152,16 +5437,19 @@ TestTaskLocalPayload :: (data: *TestTaskData) {
 } @task @4
 
 TestTaskGlobalPayload :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    testGlobalTaskPayload.count = 7;
    EmitMeshTasks(1, 1, 1, *testGlobalTaskPayload);
 } @task @1_1_1
 
 TestTaskPayloadNamedArgument :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    EmitMeshTasks(payload = *payload, groupCountX = 1, groupCountY = 1, groupCountZ = 1);
 } @task @1
 
 TestTaskAtomicOnPayload :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    slot := AtomicAdd(*payload.count, 1);
    payload.ids[slot] = localinvocationindex.(u32);
@@ -5170,6 +5458,7 @@ TestTaskAtomicOnPayload :: (data: *TestTaskData) {
 } @task @4
 
 TestTaskBothBranches :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    if (data.count > 3) {
       EmitMeshTasks(3, 1, 1, *payload);
@@ -5179,40 +5468,48 @@ TestTaskBothBranches :: (data: *TestTaskData) {
 } @task @1
 
 TestTaskCodeAfterEmit :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    EmitMeshTasks(1, 1, 1);
    data.count = 2;
    return;
 } @task @1
 
 TestTaskFillPayloadMacro :: (payload: *TestTaskPayload, count: u32) #expand {
+   using spirvIntrinsics;
    payload.count = count;
 }
 
 TestTaskPayloadThroughMacro :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    TestTaskFillPayloadMacro(*payload, 5);
    EmitMeshTasks(1, 1, 1, *payload);
 } @task @1
 
 TestTaskEmitMacro :: (payload: *TestTaskPayload) #expand {
+   using spirvIntrinsics;
    EmitMeshTasks(1, 1, 1, payload);
 }
 
 TestTaskEmitThroughMacro :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    TestTaskEmitMacro(*payload);
 } @task @1
 
 TestTaskFinish :: () {
+   using spirvIntrinsics;
    testGlobalTaskPayload.count += 1;
    EmitMeshTasks(1, 1, 1, *testGlobalTaskPayload);
 }
 
 TestTaskEmitInProcedure :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    TestTaskFinish();
 } @task @1
 
 TestTaskBuiltins :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    id := workgroupid.x + numworkgroups.y + globalinvocationid.z + localinvocationid.x;
    sharedValue: u32; @workgroup
    sharedValue = id;
@@ -5226,6 +5523,7 @@ TestTaskMeshOut :: struct {
 TestTaskMeshPrimitive :: struct { }
 
 TestMeshLocalTaskPayload :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    SetMeshOutputs(payload.count, 1);
    meshvertices[0].position = payload.color;
@@ -5234,6 +5532,7 @@ TestMeshLocalTaskPayload :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive,
 } @mesh @1 @3_1 @triangles
 
 TestMeshGlobalTaskPayload :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   using spirvIntrinsics;
    SetMeshOutputs(testGlobalTaskPayload.count, 1);
    count := testGlobalTaskPayload.values[0];
    meshvertices[0].position = testGlobalTaskPayload.model * f32x4.{ 0, 0, 0, cast(f32) count };
@@ -5241,6 +5540,7 @@ TestMeshGlobalTaskPayload :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive
 
 // a mesh shader cant write the task payload but it can read it with an atomic load
 TestMeshAtomicLoadTaskPayload :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    count := AtomicLoad(*payload.count);
    SetMeshOutputs(count, 1);
@@ -5255,6 +5555,7 @@ TestWorkgroupStructWithUnusedSmallInteger :: struct {
 
 // the capability of the type of a workgroup variable is needed even if the member is never used
 TestWorkgroupUnusedSmallInteger :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    value: TestWorkgroupStructWithUnusedSmallInteger; @workgroup
    value.used = 1;
 } @compute @1
@@ -5266,18 +5567,21 @@ TestRayPayloadWithUnusedSmallInteger :: struct {
 
 // the capability of the type of a ray payload is needed even if the member is never used
 TestRgenUnusedSmallInteger :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayloadWithUnusedSmallInteger; @payload
    payload.used = 1;
    TraceRay(data.tlas, .Opaque, 0xFF, 0, 0, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *payload);
 } @rgen
 
 TestRmissUnusedSmallInteger :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayloadWithUnusedSmallInteger; @payloadin
    payload.used = 1;
 } @rmiss
 
 // a defer that has run when the invocation ends is fine
 TestTaskDeferScopeEnded :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    {
       defer data.count = 1;
       data.values[0] = 2;
@@ -5291,17 +5595,20 @@ TestTaskDeferScopeEnded :: (data: *TestTaskData) {
 } @task @1
 
 TestTaskDeferHelper :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer data.count += 1;
    data.values[0] = 1;
 }
 
 TestTaskDeferInProcedureThatReturned :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    TestTaskDeferHelper(data);
    EmitMeshTasks(data.count, 1, 1);
 } @task @1
 
 // the procedure cant end the invocation, so the defer is still going to run
 TestTaskDeferWithCallThatCantEnd :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    {
       defer data.count = 1;
       TestTaskDeferHelper(data);
@@ -5310,10 +5617,12 @@ TestTaskDeferWithCallThatCantEnd :: (data: *TestTaskData) {
 } @task @1
 
 TestTaskBacktickedDeferHelper :: (data: *TestTaskData, caller := #scope_caller) #expand {
+   using spirvIntrinsics;
    defer,scope(caller) data.count = 1;
 }
 
 TestTaskBacktickedDeferScopeEnded :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    {
       TestTaskBacktickedDeferHelper(data);
    }
@@ -5322,6 +5631,7 @@ TestTaskBacktickedDeferScopeEnded :: (data: *TestTaskData) {
 
 // the defers run in reverse, nothing is pending when the deferred EmitMeshTasks runs. it runs on the return too.
 TestTaskDeferredEmitMeshTasks :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer EmitMeshTasks(data.count, 1, 1);
    defer data.values[0] = 1;
    if (data.count > 3) return;
@@ -5330,12 +5640,14 @@ TestTaskDeferredEmitMeshTasks :: (data: *TestTaskData) {
 
 // the defer hasnt been reached on the path where the invocation ends
 TestTaskDeferAfterEmitMeshTasks :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    if (data.count > 3) EmitMeshTasks(3, 1, 1);
    defer EmitMeshTasks(1, 1, 1);
    data.count = 2;
 } @task @1
 
 TestRahitDeferScopeEnded :: (data: *TestRgenData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
    {
       defer payload.hit = true;
@@ -5344,6 +5656,95 @@ TestRahitDeferScopeEnded :: (data: *TestRgenData) {
    if raytmax > 100  TerminateRay();
    IgnoreIntersection();
 } @rahit
+
+//
+// spirvIntrinsics.x is x. each TestIntrinsicsDot shader below doesnt have using spirvIntrinsics; and writes spirvIntrinsics. in front of every intrinsic,
+// its TestIntrinsicsUsing twin is the same shader with using spirvIntrinsics;. both have to compile to the same spirv (only the names differ).
+//
+TestIntrinsicsDotLength :: (v: f32x3) -> f32 {
+   return spirvIntrinsics.length(v) + spirvIntrinsics.dot(v, v);
+}
+
+TestIntrinsicsDotProceed :: (q: *RayQuery) -> bool {
+   return spirvIntrinsics.RayQueryProceed(q);
+}
+
+TestIntrinsicsDotMesh :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   spirvIntrinsics.SetMeshOutputs(3, 1);
+   index := spirvIntrinsics.localinvocationindex;
+   spirvIntrinsics.meshvertices[index].position = .{ 0, cast(f32) spirvIntrinsics.workgroupid.x, 0, 1 };
+   o[index].uv = .{ cast(f32) spirvIntrinsics.meshvertices.count, 0 };
+   if (index == 0) {
+      spirvIntrinsics.meshtriangles[0] = .{ 0, 1, 2 };
+      spirvIntrinsics.meshprimitives[0].primitiveId = data.i;
+   }
+   data.f = TestIntrinsicsDotLength(data.v3) + spirvIntrinsics.clamp(data.f, 0, 1);
+   old := spirvIntrinsics.AtomicAdd(*data.u, 1, MemorySemantics.AcquireRelease);
+   data.v3 = spirvIntrinsics.vectorcast(f32x3, s32x3.{ xx old, 1, 2 });
+} @mesh @3_1_1 @3_1 @triangles
+
+TestIntrinsicsDotFragment :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   color := spirvIntrinsics.texture(spirvIntrinsics.images[data.u], spirvIntrinsics.samplers[data.u + 1], v.uv);
+   color += spirvIntrinsics.texture(data.u, data.u + 2, v.uv);
+   color.x += cast(f32) spirvIntrinsics.texturesize(spirvIntrinsics.images[data.u], 0).x;
+   spirvIntrinsics.fragdepth = spirvIntrinsics.fragcoord.z;
+   if (!spirvIntrinsics.frontfacing) spirvIntrinsics.discard();
+   return color;
+} @fragment
+
+TestIntrinsicsDotRayQuery :: (v: TestOut, p: TestPrim, data: *TestRgenData) -> f32x4 {
+   q: RayQuery;
+   flags := RayFlags.Opaque | .TerminateOnFirstHit;
+   spirvIntrinsics.RayQueryInitialize(*q, data.tlas, flags, 0xFF, f32x3.{ v.uv.x, v.uv.y, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000);
+   while TestIntrinsicsDotProceed(*q) {}
+   shadow := ifx spirvIntrinsics.RayQueryGetCommittedType(*q) == RayQueryCommitted.Triangle then 0.2 else 1.0;
+   return f32x4.{ shadow, shadow, shadow, 1 };
+} @fragment
+TestIntrinsicsUsingLength :: (v: f32x3) -> f32 {
+   using spirvIntrinsics;
+   return length(v) + dot(v, v);
+}
+
+TestIntrinsicsUsingProceed :: (q: *RayQuery) -> bool {
+   using spirvIntrinsics;
+   return RayQueryProceed(q);
+}
+
+TestIntrinsicsUsingMesh :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
+   SetMeshOutputs(3, 1);
+   index := localinvocationindex;
+   meshvertices[index].position = .{ 0, cast(f32) workgroupid.x, 0, 1 };
+   o[index].uv = .{ cast(f32) meshvertices.count, 0 };
+   if (index == 0) {
+      meshtriangles[0] = .{ 0, 1, 2 };
+      meshprimitives[0].primitiveId = data.i;
+   }
+   data.f = TestIntrinsicsUsingLength(data.v3) + clamp(data.f, 0, 1);
+   old := AtomicAdd(*data.u, 1, MemorySemantics.AcquireRelease);
+   data.v3 = vectorcast(f32x3, s32x3.{ xx old, 1, 2 });
+} @mesh @3_1_1 @3_1 @triangles
+
+TestIntrinsicsUsingFragment :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
+   color := texture(images[data.u], samplers[data.u + 1], v.uv);
+   color += texture(data.u, data.u + 2, v.uv);
+   color.x += cast(f32) texturesize(images[data.u], 0).x;
+   fragdepth = fragcoord.z;
+   if (!frontfacing) discard();
+   return color;
+} @fragment
+
+TestIntrinsicsUsingRayQuery :: (v: TestOut, p: TestPrim, data: *TestRgenData) -> f32x4 {
+   using spirvIntrinsics;
+   q: RayQuery;
+   flags := RayFlags.Opaque | .TerminateOnFirstHit;
+   RayQueryInitialize(*q, data.tlas, flags, 0xFF, f32x3.{ v.uv.x, v.uv.y, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000);
+   while TestIntrinsicsUsingProceed(*q) {}
+   shadow := ifx RayQueryGetCommittedType(*q) == RayQueryCommitted.Triangle then 0.2 else 1.0;
+   return f32x4.{ shadow, shadow, shadow, 1 };
+} @fragment
+
 
 // Unsupported.
 // Each entry point below is valid Jai that the backend rejects on purpose, with an error message that explains why.
@@ -5356,12 +5757,14 @@ ENABLE_UNSUPPORTED :: false;
 
 // the jai compiler doesnt resolve identifiers inside untyped struct literals (resolved_declaration is null). write the type: f32x4.{ ... }
 UnsupportedUntypedLiteralWithRuntimeValues :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
    x := v.uv.x;
    return .{ x, x, x, 1 };
 } @fragment
 
 // same as above, but nested inside a typed literal.
 UnsupportedNestedUntypedLiteralWithRuntimeValues :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    t := TestInner.{ data.f, .{ data.i, data.i, data.i } };
 } @mesh @1_1_1 @1_1 @triangles
 
@@ -5370,6 +5773,7 @@ TEST_RUN :: #run (3 + 4);
 // the jai compiler doesnt give the result of #run to the metaprogram.
 // (it does replace the constant with its value when the constant is implicitly converted to a smaller type, data.i = TEST_RUN; works. but that is not something to rely on)
 UnsupportedRunConstant :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    x := TEST_RUN;
    data.i = xx x;
 } @mesh @1_1_1 @1_1 @triangles
@@ -5379,18 +5783,21 @@ operator + :: (x: TestUserOperatorStruct, y: TestUserOperatorStruct) -> TestUser
 
 // the jai compiler doesnt tell the metaprogram which operator procedure an operator calls
 UnsupportedUserOperator :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    a, b: TestUserOperatorStruct;
    c := a + b;
    data.i = c.a;
 } @mesh @1_1_1 @1_1 @triangles
 
 UnsupportedRecursion :: (x: s32) -> s32 {
+   using spirvIntrinsics;
    if x <= 0 return 0;
    return UnsupportedRecursion(x - 1) + 1;
 }
 
 // spirv doesnt allow recursion
 UnsupportedRecursiveCall :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = UnsupportedRecursion(data.i);
 } @mesh @1_1_1 @1_1 @triangles
 
@@ -5398,11 +5805,13 @@ UnsupportedUsingParameterHelper :: (using data: *TestData) -> s32 { return i; }
 
 // the jai compiler doesnt mark the parameters that are using, so the members cant be found
 UnsupportedUsingParameter :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.i = UnsupportedUsingParameterHelper(data);
 } @mesh @1_1_1 @1_1 @triangles
 
 // a pointer parameter is a pointer to a local variable or a buffer pointer, it cant be both in the same entry point
 UnsupportedPointerToLocalAndBufferPassed :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    local: TestInner;
    TestTouchInner(*local);
    TestTouchInner(data.inner);
@@ -5413,17 +5822,20 @@ UnsupportedSetBoth :: (inner: *TestInner, value: *f32) { inner.value = 1; value.
 // spirv assumes that two pointers given to a procedure dont point to the same memory (the jai compiler would read value after inner.value was written).
 // the backend only allows pointer arguments that point to different variables
 UnsupportedAliasingPointerArguments :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    local: TestInner;
    UnsupportedSetBoth(*local, *local.value);
    data.f = local.value;
 } @mesh @1_1_1 @1_1 @triangles
 
 UnsupportedPassCodeHelper :: (data: *TestData) #expand {
+   using spirvIntrinsics;
    TestInsertCode(data, #code { if data.i > 0  return; });
 }
 
 // jai returns from the procedure here, not from the macro the code is written in. the backend only knows where the return goes in the measured cases
 UnsupportedReturnInCodeFromMacro :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    UnsupportedPassCodeHelper(data);
    data.f = 1;
 } @mesh @1_1_1 @1_1 @triangles
@@ -5432,6 +5844,7 @@ UnsupportedUsingCallHelper :: (data: *TestData) -> *TestInner { data.i += 1; ret
 
 // the call would have to be evaluated once and stored, the backend evaluates the expression of a using at every use
 UnsupportedUsingCall :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    using UnsupportedUsingCallHelper(data);
    value = 1;
    data.f = value;
@@ -5440,6 +5853,7 @@ UnsupportedUsingCall :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 // the vectors are structs for jai, cast,force reinterprets the bits of a struct but converts the value of a scalar, and what it will mean for real vector types isnt known.
 // use vectorcast(f32x2, v) to convert each component, or asfloat(v) to reinterpret the bits
 UnsupportedVectorCast :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    data.v2 = cast,force(f32x2) s32x2.{ data.i, 1 };
 } @mesh @1_1_1 @1_1 @triangles
 
@@ -5447,24 +5861,28 @@ UnsupportedAddOne :: (x: *s32) { x.* += 1; }
 
 // spirv only allows a workgroup variable itself to be passed, and it cant be copied since it is shared
 UnsupportedPointerIntoWorkgroupPassed :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    counters: [4] s32; @workgroup
    UnsupportedAddOne(*counters[1]);
 } @compute @64
 
 // a workgroup variable is shared by all the invocations of the workgroup, they would all initialize it
 UnsupportedWorkgroupInitializer :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    counter: u32 = 0; @workgroup
    AtomicAdd(*counter, 1);
 } @compute @64
 
 // a builtin can only be used in the stages that have it. there is no hit in a miss shader.
 UnsupportedBuiltinInWrongStage :: (data: *TestRayBuiltinsData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payloadin
    data.uints[0] = hitkind;
 } @rmiss
 
 // spirv doesnt allow pointers to Function storage class (local variables) to be stored or passed around.
 UnsupportedPointerToLocal :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    x: f32 = 1;
    px := *x;
    px.* = 2;
@@ -5474,46 +5892,55 @@ UnsupportedPointerToLocal :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 // the task payload is read only in mesh shaders
 UnsupportedTaskPayloadWriteInMesh :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    payload.count = 1;
 } @mesh @1 @3_1 @triangles
 
 UnsupportedTaskPayloadCompoundWriteInMesh :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    payload.count += 1;
 } @mesh @1 @3_1 @triangles
 
 UnsupportedAtomicLoadRelease :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    AtomicLoad(*data.sum, .Release);
 } @compute @1
 
 UnsupportedAtomicStoreAcquire :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    AtomicStore(*data.sum, 1, .AcquireRelease);
 } @compute @1
 
 UnsupportedAtomicRuntimeSemantics :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    semantics := ifx data.sum == 0 then MemorySemantics.Acquire else .Relaxed;
    AtomicAdd(*data.sum, 1, semantics);
 } @compute @1
 
 UnsupportedTaskPayloadAtomicStoreInMesh :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    AtomicStore(*payload.count, 1);
 } @mesh @1 @3_1 @triangles
 
 UnsupportedTaskPayloadAtomicInMesh :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    AtomicAdd(*payload.count, 1);
 } @mesh @1 @3_1 @triangles
 
 // a task payload is shared by all the invocations of the workgroup
 UnsupportedTaskPayloadInitializer :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload = .{}; @taskpayload
    EmitMeshTasks(1, 1, 1, *payload);
 } @task @1
 
 // an entry point can have one task payload
 UnsupportedTwoTaskPayloads :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    a: TestTaskPayload; @taskpayload
    b: TestTaskPayload; @taskpayload
    EmitMeshTasks(1, 1, 1, *a);
@@ -5521,125 +5948,150 @@ UnsupportedTwoTaskPayloads :: (data: *TestTaskData) {
 
 // the task payload only exists in task and mesh shaders
 UnsupportedTaskPayloadInCompute :: (data: *TestComputeData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
 } @compute @1
 
 // EmitMeshTasks only exists in task shaders
 UnsupportedEmitMeshTasksInMesh :: (o: [] TestTaskMeshOut, p: [] TestTaskMeshPrimitive, data: *TestTaskData) {
+   using spirvIntrinsics;
    EmitMeshTasks(1, 1, 1);
 } @mesh @1 @3_1 @triangles
 
 // the payload of EmitMeshTasks has to be the variable itself (spirv requires the result of an OpVariable)
 UnsupportedEmitMeshTasksMemberOfPayload :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    payload: TestTaskPayload; @taskpayload
    EmitMeshTasks(1, 1, 1, *payload.count);
 } @task @1
 
 // the payload of EmitMeshTasks has to be a @taskpayload variable
 UnsupportedEmitMeshTasksBufferPayload :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    EmitMeshTasks(1, 1, 1, data.values);
 } @task @1
 
 // a task shader must end with EmitMeshTasks
 UnsupportedTaskWithoutEmitMeshTasks :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    data.count = 1;
 } @task @1
 
 UnsupportedTaskReturn :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    if (data.count == 0) return;
    EmitMeshTasks(1, 1, 1);
 } @task @1
 
 // a task shader takes only the data pointer
 UnsupportedTaskParameters :: (a: *TestTaskData, b: *TestTaskData) {
+   using spirvIntrinsics;
    EmitMeshTasks(1, 1, 1);
 } @task @1
 
 
 // the instructions that end the invocation (other than return) work like abort(), they cant run the defers that are pending
 UnsupportedDeferBeforeEmitMeshTasks :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer data.count = 1;
    EmitMeshTasks(1, 1, 1);
 } @task @1
 
 UnsupportedDeferBeforeConditionalEmitMeshTasks :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer data.count = 1;
    if (data.count > 3) EmitMeshTasks(3, 1, 1);
    EmitMeshTasks(1, 1, 1);
 } @task @1
 
 UnsupportedEmitsHelper :: () {
+   using spirvIntrinsics;
    EmitMeshTasks(1, 1, 1);
 }
 
 UnsupportedDeferInCallerOfEmitMeshTasks :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer data.count = 1;
    UnsupportedEmitsHelper();
 } @task @1
 
 UnsupportedEmitsThroughHelper :: () {
+   using spirvIntrinsics;
    UnsupportedEmitsHelper();
 }
 
 UnsupportedDeferInCallerOfCallerOfEmitMeshTasks :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer data.count = 1;
    UnsupportedEmitsThroughHelper();
 } @task @1
 
 UnsupportedDeferInHelperOfEmitMeshTasks :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer data.count = 1;
    EmitMeshTasks(1, 1, 1);
 }
 
 UnsupportedDeferInCalledProcedure :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    UnsupportedDeferInHelperOfEmitMeshTasks(data);
 } @task @1
 
 UnsupportedBacktickedDeferHelper :: (data: *TestTaskData, caller := #scope_caller) #expand {
+   using spirvIntrinsics;
    defer,scope(caller) data.count = 1;
 }
 
 UnsupportedBacktickedDefer :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    UnsupportedBacktickedDeferHelper(data);
    EmitMeshTasks(1, 1, 1);
 } @task @1
 
 // defer,scope(caller) is only supported in the top level of a macro
 UnsupportedScopedDeferInBlockHelper :: (data: *TestData, caller := #scope_caller) #expand {
+   using spirvIntrinsics;
    if data.i > 0 {
       defer,scope(caller) data.i = 1;
    }
 }
 
 UnsupportedScopedDeferInBlock :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    UnsupportedScopedDeferInBlockHelper(data);
 } @mesh @1_1_1 @1_1 @triangles
 
 // a defer,scope(caller) after a return of the macro only runs if the macro didnt return before it. when the scope of the caller ends that isnt known anymore
 UnsupportedScopedDeferAfterReturnHelper :: (data: *TestData, caller := #scope_caller) #expand {
+   using spirvIntrinsics;
    if data.i > 0 return;
    defer,scope(caller) data.i = 1;
 }
 
 UnsupportedScopedDeferAfterReturn :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    UnsupportedScopedDeferAfterReturnHelper(data);
 } @mesh @1_1_1 @1_1 @triangles
 
 // the scope is only known when it is the caller of the macro the defer is in, not a scope that is passed on (here the caller of the outer macro)
 UnsupportedScopedDeferPassedScopeInner :: (data: *TestData, outer: Scope) #expand {
+   using spirvIntrinsics;
    defer,scope(outer) data.i = 1;
 }
 
 UnsupportedScopedDeferPassedScopeOuter :: (data: *TestData, caller := #scope_caller) #expand {
+   using spirvIntrinsics;
    UnsupportedScopedDeferPassedScopeInner(data, caller);
 }
 
 UnsupportedScopedDeferPassedScope :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    UnsupportedScopedDeferPassedScopeOuter(data);
 } @mesh @1_1_1 @1_1 @triangles
 
 // outside of a macro, the defer would be for an outer scope of the procedure
 UnsupportedScopedDeferOutsideOfMacro :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
    x := data.i;
    if x > 5 {
       defer,scope(#scope_ident(x)) data.i = 1;
@@ -5648,19 +6100,28 @@ UnsupportedScopedDeferOutsideOfMacro :: (o: [] TestOut, p: [] TestPrim, data: *T
 
 // the deferred EmitMeshTasks runs first, the other defer would still be pending
 UnsupportedDeferredEmitMeshTasksBeforeDefer :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer data.count = 1;
    defer EmitMeshTasks(1, 1, 1);
 } @task @1
 
 UnsupportedDeferWithIgnoreIntersection :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer data.count = 1;
    IgnoreIntersection();
 } @rahit
 
 UnsupportedDeferWithTerminateRay :: (data: *TestTaskData) {
+   using spirvIntrinsics;
    defer data.count = 1;
    TerminateRay();
 } @rahit
+
+// spirvIntrinsics is not a value, only its members are (using spirvIntrinsics; or spirvIntrinsics.x). the same for *spirvIntrinsics or passing it
+UnsupportedIntrinsicsAsValue :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
+   copy := spirvIntrinsics;
+   data.u = copy.localinvocationindex;
+} @mesh @1_1_1 @1_1 @triangles
 
 }
 
@@ -5672,6 +6133,7 @@ TestTlasAddressData :: struct {
 
 // the tlas is any expression that gives a u64, not only a member of the shader data
 TestRgenTlasAddressExpressions :: (data: *TestTlasAddressData) {
+   using spirvIntrinsics;
    payload: TestRayPayload; @payload
    TraceRay(data.tlases[data.index], .Opaque, 0xFF, 0, 0, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *payload);
 
@@ -5682,6 +6144,7 @@ TestRgenTlasAddressExpressions :: (data: *TestTlasAddressData) {
 } @rgen
 
 TestRayQueryTlasHelper :: (tlas: u64) -> bool {
+   using spirvIntrinsics;
    q: RayQuery;
    RayQueryInitialize(*q, tlas, .Opaque, 0xFF, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000);
    while RayQueryProceed(*q) {}
@@ -5690,5 +6153,6 @@ TestRayQueryTlasHelper :: (tlas: u64) -> bool {
 
 // the address of the tlas goes through a procedure
 TestComputeRayQueryTlasParameter :: (data: *TestTlasAddressData) {
+   using spirvIntrinsics;
    data.hit = TestRayQueryTlasHelper(data.tlases[data.index]);
 } @compute @1

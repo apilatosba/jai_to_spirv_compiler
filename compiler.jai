@@ -46,61 +46,17 @@ ProcessMessage :: (message: *Message) {
             //
             // so the variables of this module have the intrinsic note. the program can have its own variables with these names (the cpu code is compiled
             // in the same workspace as the shaders with VulkanJai2), those are skipped.
-            isIntrinsic := false;
-            for note: it.expression.notes  if (note.text == INTRINSIC_NOTE_NAME) isIntrinsic = true;
-            if (!isIntrinsic) continue;
+            if (!HasIntrinsicNote(it.expression)) continue;
+            if (!(it.expression.flags & .IS_GLOBAL)) continue; // a member of spirvIntrinsics, see FindIntrinsicVariables
 
-            if it.expression.name == {
-               case MESH_VERTICES_NAME; {
-                  assert(meshVerticesVariableIdentifier.type == .Invalid);
-                  meshVerticesVariableIdentifier = .{ type = .Variable, variable = .{ declaration = it.expression } };
-               }
-
-               case MESH_PRIMITIVES_NAME; {
-                  assert(meshPrimitivesVariableIdentifier.type == .Invalid);
-                  meshPrimitivesVariableIdentifier = .{ type = .Variable, variable = .{ declaration = it.expression } };
-               }
-
-
-               case IMAGE_HEAP_VARIABLE_NAME; {
-                  assert(imageHeapVariableIdentifier.type == .Invalid);
-                  imageHeapVariableIdentifier = .{ type = .Variable, variable = .{ declaration = it.expression } };
-               }
-
-               case SAMPLER_HEAP_VARIABLE_NAME; {
-                  assert(samplerHeapVariableIdentifier.type == .Invalid);
-                  samplerHeapVariableIdentifier = .{ type = .Variable, variable = .{ declaration = it.expression } };
-               }
-
-               case MESH_PIPELINE_PUSH_DATA_VARIABLE_NAME; {
-                  assert(meshPipelinePushDataVariableIdentifier.type == .Invalid);
-                  meshPipelinePushDataVariableIdentifier = .{ type = .Variable, variable = .{ declaration = it.expression } };
-               }
-
-               case RTX_PIPELINE_PUSH_DATA_VARIABLE_NAME; {
-                  assert(rtxPipelinePushDataVariableIdentifier.type == .Invalid);
-                  rtxPipelinePushDataVariableIdentifier = .{ type = .Variable, variable = .{ declaration = it.expression } };
-               }
-
-               case COMPUTE_PIPELINE_PUSH_DATA_VARIABLE_NAME; {
-                  assert(computePipelinePushDataVariableIdentifier.type == .Invalid);
-                  computePipelinePushDataVariableIdentifier = .{ type = .Variable, variable = .{ declaration = it.expression } };
-               }
+            // spirvIntrinsics, its members are found when they are needed (see FindIntrinsicVariables)
+            if (it.expression.name == INTRINSICS_VARIABLE_NAME) {
+               assert(intrinsicsDeclaration == null);
+               intrinsicsDeclaration = it.expression;
+               continue;
             }
 
-            for indices, indicesIndex: MESH_PRIMITIVE_INDICES {
-               if (it.expression.name != indices.name) continue;
-
-               assert(meshPrimitiveIndicesIdentifiers[indicesIndex].type == .Invalid);
-               meshPrimitiveIndicesIdentifiers[indicesIndex] = .{ type = .Variable, variable = .{ declaration = it.expression } };
-            }
-
-            for builtin, builtinIndex: BUILTIN_VARIABLES {
-               if (it.expression.name != builtin.name) continue;
-
-               assert(builtinVariableIdentifiers[builtinIndex].type == .Invalid);
-               builtinVariableIdentifiers[builtinIndex] = .{ type = .Variable, variable = .{ declaration = it.expression } };
-            }
+            RegisterIntrinsicVariable(it.expression);
          }
       }
 
@@ -126,6 +82,115 @@ ProcessMessage :: (message: *Message) {
          }
       }
    }
+}
+
+HasIntrinsicNote :: (declaration: *Code_Declaration) -> bool {
+   for declaration.notes  if (it.text == INTRINSIC_NOTE_NAME) return true;
+   return false;
+}
+
+// a variable of this module that the backend knows (the push data variables, and the members of spirvIntrinsics: images, meshvertices, workgroupid...)
+RegisterIntrinsicVariable :: (declaration: *Code_Declaration) {
+   identifier: Identifier = .{ type = .Variable, variable = .{ declaration = declaration } };
+
+   if declaration.name == {
+      case MESH_VERTICES_NAME;
+         assert(meshVerticesVariableIdentifier.type == .Invalid);
+         meshVerticesVariableIdentifier = identifier;
+         return;
+
+      case MESH_PRIMITIVES_NAME;
+         assert(meshPrimitivesVariableIdentifier.type == .Invalid);
+         meshPrimitivesVariableIdentifier = identifier;
+         return;
+
+      case IMAGE_HEAP_VARIABLE_NAME;
+         assert(imageHeapVariableIdentifier.type == .Invalid);
+         imageHeapVariableIdentifier = identifier;
+         return;
+
+      case SAMPLER_HEAP_VARIABLE_NAME;
+         assert(samplerHeapVariableIdentifier.type == .Invalid);
+         samplerHeapVariableIdentifier = identifier;
+         return;
+
+      case MESH_PIPELINE_PUSH_DATA_VARIABLE_NAME;
+         assert(meshPipelinePushDataVariableIdentifier.type == .Invalid);
+         meshPipelinePushDataVariableIdentifier = identifier;
+         return;
+
+      case RTX_PIPELINE_PUSH_DATA_VARIABLE_NAME;
+         assert(rtxPipelinePushDataVariableIdentifier.type == .Invalid);
+         rtxPipelinePushDataVariableIdentifier = identifier;
+         return;
+
+      case COMPUTE_PIPELINE_PUSH_DATA_VARIABLE_NAME;
+         assert(computePipelinePushDataVariableIdentifier.type == .Invalid);
+         computePipelinePushDataVariableIdentifier = identifier;
+         return;
+   }
+
+   for indices, indicesIndex: MESH_PRIMITIVE_INDICES {
+      if (declaration.name != indices.name) continue;
+
+      assert(meshPrimitiveIndicesIdentifiers[indicesIndex].type == .Invalid);
+      meshPrimitiveIndicesIdentifiers[indicesIndex] = identifier;
+      return;
+   }
+
+   for builtin, builtinIndex: BUILTIN_VARIABLES {
+      if (declaration.name != builtin.name) continue;
+
+      assert(builtinVariableIdentifiers[builtinIndex].type == .Invalid);
+      builtinVariableIdentifiers[builtinIndex] = identifier;
+      return;
+   }
+
+   assert(false, "% is a variable of this module that the compiler doesnt know. loc: %", declaration.name, GetLocationString(declaration));
+}
+
+//
+// the variables of spirvIntrinsics are its members (see SpirvIntrinsics), the compiler resolves meshvertices (with using spirvIntrinsics;) to the declaration of the member.
+// they are registered like the global variables of the module were, from the struct. most are declared by #insert, they are in the expansion of the insert.
+// the struct is typechecked with the declaration of spirvIntrinsics, so it is in structDefinitions by the time a shader is compiled.
+//
+FindIntrinsicVariables :: () {
+   if (intrinsicVariablesFound) return;
+
+   assert(intrinsicsDeclaration != null, "the declaration of % was not typechecked", INTRINSICS_VARIABLE_NAME);
+   assert(intrinsicsDeclaration.type != null && intrinsicsDeclaration.type.type == .STRUCT, "%", INTRINSICS_VARIABLE_NAME);
+   found, cs := table_find(*structDefinitions, cast(*Type_Info_Struct) intrinsicsDeclaration.type);
+   assert(found, "the struct of % was not typechecked", INTRINSICS_VARIABLE_NAME);
+
+   Visit :: (node: *Code_Node) {
+      if node.kind == {
+         case .BLOCK;
+            for (cast(*Code_Block) node).statements  Visit(it);
+
+         case .DIRECTIVE_INSERT;
+            insert := cast(*Code_Directive_Insert) node;
+            assert(insert.expansion != null, "an #insert of % is not expanded. loc: %", INTRINSICS_VARIABLE_NAME, GetLocationString(node));
+            Visit(insert.expansion);
+
+         case .DECLARATION;
+            declaration := cast(*Code_Declaration) node;
+            if (declaration.flags & .IS_CONSTANT) return;
+            assert(HasIntrinsicNote(declaration), "the member % of % doesnt have the % note. loc: %", declaration.name, INTRINSICS_VARIABLE_NAME, INTRINSIC_NOTE_NAME, GetLocationString(declaration));
+            RegisterIntrinsicVariable(declaration);
+      }
+   }
+
+   Visit(cs.block);
+   intrinsicVariablesFound = true;
+}
+
+// spirvIntrinsics, see FindIntrinsicVariables
+intrinsicsDeclaration:     *Code_Declaration;
+intrinsicVariablesFound:   bool;
+
+// spirvIntrinsics itself. it is not a value: spirvIntrinsics.x is x (see IsScopeAccess), using spirvIntrinsics; does nothing (the compiler resolves the names to the members)
+IsIntrinsicsVariable :: (node: *Code_Node) -> bool {
+   return node != null && node.kind == .IDENT && intrinsicsDeclaration != null && (cast(*Code_Ident) node).resolved_declaration == intrinsicsDeclaration;
 }
 
 BuildOptions :: struct {
@@ -804,8 +869,10 @@ GenerateTextureFunction :: (data: *CompilationData, textureFunction: *ResourceFu
 // prolly i need a lock or something when make the compiler run in parallel         - apila, 10/06/26
 workspaceToBuildOptions: Table(Workspace, BuildOptions);
 
-// the variables of this module that the backend finds by their name in ProcessMessage (meshvertices, images, workgroupid...)
+// the variables of this module that the backend finds by their name (meshvertices, images, workgroupid...), see RegisterIntrinsicVariable
 AssertModuleVariablesFound :: () {
+   FindIntrinsicVariables();
+
    assert(meshVerticesVariableIdentifier.type            != .Invalid);
    assert(meshPrimitivesVariableIdentifier.type          != .Invalid);
    for meshPrimitiveIndicesIdentifiers  assert(it.type != .Invalid, "%", MESH_PRIMITIVE_INDICES[it_index].name);
@@ -2366,13 +2433,13 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
       WriteSingleInstruction(
          *b,
          .Decorate,
-         GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) MeshPerVertex }),
+         GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) SpirvIntrinsics.MeshPerVertex }),
          SpvDecoration.Block
       );
       WriteSingleInstruction(
          *b,
          .MemberDecorate,
-         GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) MeshPerVertex }),
+         GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) SpirvIntrinsics.MeshPerVertex }),
          0,
          SpvDecoration.BuiltIn,
          SpvBuiltIn.Position
@@ -2380,7 +2447,7 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
       WriteSingleInstruction(
          *b,
          .MemberDecorate,
-         GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) MeshPerVertex }),
+         GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) SpirvIntrinsics.MeshPerVertex }),
          1,
          SpvDecoration.BuiltIn,
          SpvBuiltIn.PointSize
@@ -2388,7 +2455,7 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
 
       // the members of the per primitive builtins are per primitive (they have to be decorated so, like the other per primitive outputs)
       if (table_contains(*data.identifierToSSAId, meshPrimitivesVariableIdentifier)) {
-         perPrimitiveSSAId := GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) MeshPerPrimitive });
+         perPrimitiveSSAId := GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) SpirvIntrinsics.MeshPerPrimitive });
          WriteSingleInstruction(*b, .Decorate, perPrimitiveSSAId, SpvDecoration.Block);
          for SpvBuiltIn.[.PrimitiveId, .Layer, .ViewportIndex, .CullPrimitiveEXT] {
             WriteSingleInstruction(*b, .MemberDecorate, perPrimitiveSSAId, it_index, SpvDecoration.BuiltIn, it);
@@ -2625,8 +2692,8 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
       ti := cast(*Type_Info) identifier._type;
       if (!(ti.type == .STRUCT || (ti.type == .ARRAY && ti.(*Type_Info_Array).array_type == .VIEW && !IsDecorationlessArray(ti)))) continue;
 
-      if (CompareType(identifier._type, cast(*Type_Info) MeshPerVertex))  continue; // builtin struct handled seperately
-      if (CompareType(identifier._type, cast(*Type_Info) MeshPerPrimitive)) continue; // builtin struct handled seperately
+      if (CompareType(identifier._type, cast(*Type_Info) SpirvIntrinsics.MeshPerVertex))  continue; // builtin struct handled seperately
+      if (CompareType(identifier._type, cast(*Type_Info) SpirvIntrinsics.MeshPerPrimitive)) continue; // builtin struct handled seperately
       if (IsMatrixType(identifier._type))                                 continue;
       _, isNumeric := GetNumericInfo(identifier._type);
       if (isNumeric)                                                      continue;
@@ -8363,9 +8430,10 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
             RETURN(dereferencedSSAId, elementType);
          }
 
-         // checking if the variable is an intrinsic array.
-         if (cbo.left.kind == .IDENT) {
-            ci := cast(*Code_Ident) cbo.left;
+         // checking if the variable is an intrinsic array. spirvIntrinsics.images[i] is images[i]
+         subscriptBase := SkipScopeAccess(cbo.left);
+         if (subscriptBase.kind == .IDENT) {
+            ci := cast(*Code_Ident) subscriptBase;
             variable := GetVariableIdentifier(data, ci);
             if false {
             } else if (IdentifierCompare(variable, meshVerticesVariableIdentifier) || IdentifierCompare(variable, meshPrimitivesVariableIdentifier)) {
@@ -8595,7 +8663,7 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
 
 GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData, lValueOut: *SSAId, spirvType: **Type_Info, lValueOutSpirvType: **Type_Info, identifierOut: *Identifier) -> SSAId {
    cpc := cast(*Code_Procedure_Call) node;
-   procedureExpression := cpc.procedure_expression;
+   procedureExpression := SkipScopeAccess(cpc.procedure_expression); // spirvIntrinsics.f() is f()
    assert(procedureExpression.kind == .IDENT ||
           procedureExpression.kind == .BINARY_OPERATOR,
           "kind: %", procedureExpression.kind
@@ -10094,7 +10162,7 @@ RequireRayQuery :: (data: *CompilationData) {
    RequireExtension(data, "SPV_KHR_ray_query");
 }
 
-// the global variables this module declares (images, meshvertices, the builtins...), see the .TYPECHECKED case of ProcessMessage
+// the variables this module declares: the members of spirvIntrinsics (images, meshvertices, the builtins...) and the push data variables, see RegisterIntrinsicVariable
 IsModuleGlobalVariable :: (cd: *Code_Declaration) -> bool {
    if (cd == meshVerticesVariableIdentifier.variable.declaration)                return true;
    if (cd == meshPrimitivesVariableIdentifier.variable.declaration)              return true;
@@ -10912,6 +10980,12 @@ DetermineUsingType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
    cu := cast(*Code_Using) node;
    base := cu.expression;
 
+   // the compiler resolves the names to the members of spirvIntrinsics, which are the variables and the functions of the module. there is nothing to access them through
+   if (IsIntrinsicsVariable(base)) {
+      TableAdd(*data.codeNodeTypes, node, cast(*Type_Info) void);
+      return cast(*Type_Info) void;
+   }
+
    // using x: T; declares x
    if (base.kind == .DECLARATION) {
       declaration := cast(*Code_Declaration) base;
@@ -10995,9 +11069,11 @@ DetermineIdentType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
    // resolving it by name would mean reimplementing jai's scope rules so instead the user has to write the type.
    assert(declaration != null, "the jai compiler didnt resolve identifier %. this happens when it is used inside an untyped struct literal (.{ ... }), which is not supported. write the type of the literal instead, for example f32x4.{ ... }. loc: %", ci.name, GetLocationString(ci));
 
-   // a member of a struct that is in scope because of using
+   assert(!IsIntrinsicsVariable(ci), "% is not a value in a shader, only its members can be used (using %; or %.x). loc: %", INTRINSICS_VARIABLE_NAME, INTRINSICS_VARIABLE_NAME, INTRINSICS_VARIABLE_NAME, GetLocationString(ci));
+
+   // a member of a struct that is in scope because of using. the members of spirvIntrinsics are the variables of the module, they are not accessed through it
    memberOf := GetStructOfMemberDeclaration(declaration);
-   if (memberOf != null && !(declaration.flags & .IS_CONSTANT)) {
+   if (memberOf != null && !(declaration.flags & .IS_CONSTANT) && !IsModuleGlobalVariable(declaration)) {
       access := GetUsingAccess(data, ci, memberOf);
       type := DetermineCodeNodeTypes(data, access);
       TableAdd(*data.usingAccesses, ci, access);
@@ -11394,11 +11470,11 @@ DetermineDeclarationType :: (data: *CompilationData, node: *Code_Node) -> *Type_
    if (false) {
    } else if (cd == meshPrimitivesVariableIdentifier.variable.declaration) {
       assert(data.shaderType == .Mesh, "% only exists in mesh shaders. loc: %", cd.name, GetLocationString(cd));
-      tia := CreateTypeInfoArrayFixedSize(type_info(MeshPerPrimitive), data.maxPrimitives);
+      tia := CreateTypeInfoArrayFixedSize(type_info(SpirvIntrinsics.MeshPerPrimitive), data.maxPrimitives);
       TableAdd(*data.codeNodeTypes, node, tia);
       return tia;
    } else if (cd == meshVerticesVariableIdentifier.variable.declaration) {
-      tia := CreateTypeInfoArrayFixedSize(type_info(MeshPerVertex), data.maxVertices);
+      tia := CreateTypeInfoArrayFixedSize(type_info(SpirvIntrinsics.MeshPerVertex), data.maxVertices);
       TableAdd(*data.codeNodeTypes, node, tia);
       return tia;
    } else if (GetMeshPrimitiveIndicesIndex(.{ type = .Variable, variable.declaration = cd }) != -1) {
@@ -12085,11 +12161,13 @@ GetMacroExpansionArgument :: (data: *CompilationData, index: s64) -> *Code_Node 
 // caller.x where caller is a Scope (a macro parameter like caller := #scope_caller, or any of the #scope_ directives).
 // the compiler resolves x in that scope, so caller.x is x itself: the right side is an identifier that refers to the declaration of x.
 // the generation and the questions about a node (its type, if it is an lvalue, if it is constant...) skip the scope and look at x.
+// spirvIntrinsics.x is the same: x is the member, which is what using spirvIntrinsics; resolves x to (see IsIntrinsicsVariable).
 //
 IsScopeAccess :: (node: *Code_Node) -> bool {
    if (node == null || node.kind != .BINARY_OPERATOR) return false;
    cbo := cast(*Code_Binary_Operator) node;
-   return cbo.operator_type == #char "." && cbo.left.type != null && cbo.left.type.type == .SCOPE;
+   if (cbo.operator_type != #char ".") return false;
+   return (cbo.left.type != null && cbo.left.type.type == .SCOPE) || IsIntrinsicsVariable(cbo.left);
 }
 
 SkipScopeAccess :: (node: *Code_Node) -> *Code_Node {
@@ -13539,14 +13617,14 @@ GetVariableTypeIdentifier :: (data: *CompilationData, variable: Identifier) -> I
    declaration := variable.variable.declaration;
 
    if (IdentifierCompare(variable, meshVerticesVariableIdentifier)) {
-      elementType := cast(*Type_Info) MeshPerVertex;
+      elementType := cast(*Type_Info) SpirvIntrinsics.MeshPerVertex;
 
       typeInfo := CreateTypeInfoArrayFixedSize(elementType, data.maxVertices);
       return .{ type = ._Type, _type = typeInfo };
    }
 
    if (IdentifierCompare(variable, meshPrimitivesVariableIdentifier)) {
-      typeInfo := CreateTypeInfoArrayFixedSize(cast(*Type_Info) MeshPerPrimitive, data.maxPrimitives);
+      typeInfo := CreateTypeInfoArrayFixedSize(cast(*Type_Info) SpirvIntrinsics.MeshPerPrimitive, data.maxPrimitives);
       return .{ type = ._Type, _type = typeInfo };
    }
 
@@ -14214,7 +14292,7 @@ IsRereadRangeBound :: (data: *CompilationData, node: *Code_Node) -> bool {
    if (table_contains(*data.usingAccesses, ci)) return false;
 
    declaration := ci.resolved_declaration;
-   return declaration != null && !(declaration.flags & (.IS_CONSTANT | .IS_GLOBAL));
+   return declaration != null && !(declaration.flags & (.IS_CONSTANT | .IS_GLOBAL)) && !IsModuleGlobalVariable(declaration); // the members of spirvIntrinsics are globals
 }
 
 // the storage class of the memory an lvalue (a variable, a member, an element...) is in

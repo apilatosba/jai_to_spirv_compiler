@@ -4,6 +4,10 @@
 // Math also declares PI, so dont declare your own, use that one.
 //
 //
+// a shader uses the intrinsics (texture, meshvertices, workgroupid, RayFlags...) through spirvIntrinsics. the module only exports it, the vector and matrix types (and their operators), the types of the intrinsics (RayFlags, RayQuery, HitObject, RayQueryCommitted, RayQueryCandidate, MemorySemantics), and ShaderType and PrimitiveTopology:
+// using spirvIntrinsics; at the top of the procedure, or spirvIntrinsics.texture(...). see spirvIntrinsics in language.jai.
+//
+//
 // the module is two parts:
 //    the shader language (language.jai, cpu.jai): what a shader file imports, #import "ApilaSpirv".
 //    the compiler (compiler.jai): turns the shaders into spirv. the metaprogram imports it with #import "ApilaSpirv"(METAPROGRAM = true), it gets the language too.

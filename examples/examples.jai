@@ -20,6 +20,7 @@ MeshData :: struct {
 }
 
 MeshShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive, data: *MeshData) {
+   using spirvIntrinsics;
    SetMeshOutputs(4, 2);
 
    meshvertices[0].position = .{ -1, -1, 0.5, 1 };
@@ -37,6 +38,7 @@ MeshShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive,
 } @mesh @1_1_1 @4_2 @triangles
 
 FragmentShader :: (mOutVertex: MeshOutVertex, mOutPrimitive: MeshOutPrimitive, data: *FragmentData) -> f32x4 {
+   using spirvIntrinsics;
    return texture(images[data.imageIndex], samplers[data.samplerIndex], mOutVertex.uv);
 } @fragment
 
@@ -104,6 +106,7 @@ PbrData :: struct {
 }
 
 PbrMesh :: (mOutVertex: [] PbrMeshOutVertex, mOutPrimitive: [] PbrMeshOutPrimitive, data: *PbrData) {
+   using spirvIntrinsics;
    meshlet := data.meshlets[workgroupid.x]; // (data->meshlets + workgroupid.x).*
    SetMeshOutputs(meshlet.vertexCount, meshlet.triangleCount);
 
@@ -129,6 +132,7 @@ PbrMesh :: (mOutVertex: [] PbrMeshOutVertex, mOutPrimitive: [] PbrMeshOutPrimiti
 } @mesh @128_1_1 @128_128 @triangles
 
 PbrFragment :: (v: PbrMeshOutVertex, p: PbrMeshOutPrimitive, data: *PbrData) -> f32x4 {
+   using spirvIntrinsics;
    albedo4   := texture(images[data.albedoMapIdx], samplers[data.samplerIdx], v.uv);
    albedo    := f32x3.{albedo4.x, albedo4.y, albedo4.z};
    metallic  := texture(images[data.metallicMapIdx], samplers[data.samplerIdx], v.uv).x;
@@ -204,6 +208,7 @@ PbrFragment :: (v: PbrMeshOutVertex, p: PbrMeshOutPrimitive, data: *PbrData) -> 
 
 // https://learnopengl.com/PBR/IBL/Diffuse-irradiance
 DirectionToEquirectangularUv :: (v_: f32x3) -> f32x2 {
+   using spirvIntrinsics;
    v := normalize(v_);
    invAtan := f32x2.{0.1591, 0.3183};
    uv := f32x2.{atan2(v.z, v.x), asin(v.y)};
@@ -216,6 +221,7 @@ DirectionToEquirectangularUv :: (v_: f32x3) -> f32x2 {
 
 // https://learnopengl.com/code_viewer_gh.php?code=src/6.pbr/2.2.2.ibl_specular_textured/2.2.2.pbr.fs
 FresnelSchlickRoughness :: (cosTheta: f32, F0: f32x3, roughness: f32) -> f32x3 {
+   using spirvIntrinsics;
    // :broadcast
    t := pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
    return F0 + (max(f32x3.{1.0 - roughness, 1.0 - roughness, 1.0 - roughness}, F0) - F0) * f32x3.{t, t, t};
@@ -223,6 +229,7 @@ FresnelSchlickRoughness :: (cosTheta: f32, F0: f32x3, roughness: f32) -> f32x3 {
 
 // https://learnopengl.com/PBR/Lighting
 FresnelSchlick :: (cosTheta: f32, F0: f32x3) -> f32x3 {
+   using spirvIntrinsics;
    // i did this since i have not yet implemented broadcasting
    t := pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
    return F0 + (f32x3.{1, 1, 1} - F0) * f32x3.{t, t, t};
@@ -241,6 +248,7 @@ GeometrySchlickGGXDirect :: (NdotV: f32, roughness: f32) -> f32 {
 
 // https://learnopengl.com/PBR/Lighting
 GeometrySmithDirect :: (N: f32x3, V: f32x3, L: f32x3, roughness: f32) -> f32 {
+   using spirvIntrinsics;
    NdotV := max(dot(N, V), 0.0);
    NdotL := max(dot(N, L), 0.0);
    ggx2  := GeometrySchlickGGXDirect(NdotV, roughness);
@@ -250,6 +258,7 @@ GeometrySmithDirect :: (N: f32x3, V: f32x3, L: f32x3, roughness: f32) -> f32 {
 }
 
 DistributionGGX :: (N: f32x3, H: f32x3, roughness: f32) -> f32 {
+   using spirvIntrinsics;
    a := roughness*roughness;
    a2 := a*a;
    NdotH := max(dot(N, H), 0.0);
@@ -263,6 +272,7 @@ DistributionGGX :: (N: f32x3, H: f32x3, roughness: f32) -> f32 {
 }
 
 GetNormalFromMap :: (normalMapIdx: u32, samplerIdx: u32, uv: f32x2, worldPosition: f32x3, vertexNormal: f32x3) -> f32x3 {
+   using spirvIntrinsics;
    tangentNormal4 := texture(images[normalMapIdx], samplers[samplerIdx], uv);
    tangentNormal := f32x3.{tangentNormal4.x, tangentNormal4.y, tangentNormal4.z} * f32x3.{2, 2, 2} - f32x3.{1, 1, 1};
 
@@ -283,6 +293,7 @@ GetNormalFromMap :: (normalMapIdx: u32, samplerIdx: u32, uv: f32x2, worldPositio
 }
 
 GetCameraPositionFromViewMatrix :: (view: mat4) -> f32x3 {
+   using spirvIntrinsics;
    v := inverse(view)[3];
    return f32x3.{v.x, v.y, v.z};
 }
