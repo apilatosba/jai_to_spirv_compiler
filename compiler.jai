@@ -7644,7 +7644,6 @@ GenerateInstructions :: (data: *CompilationData, node: *Code_Node, general_: *Bu
       //
       case .DEFER;
          cd := cast(*Code_Defer) node;
-         assert(!cd.is_backticked, "`defer is only supported in the top level of a macro (not inside a block in it). loc: %", GetLocationString(node));
          assert(cd.scope_argument == null, "defer,scope(s) is only supported in the top level of a macro, with s the scope the macro is called from (a parameter like caller := #scope_caller). loc: %", GetLocationString(node));
          array_add(*data.deferStack, cd);
          return 0;
@@ -11935,7 +11934,7 @@ GenerateMacroStatement :: (data: *CompilationData, node: *Code_Node, general: *B
    // return,invoker returns from the procedure, it is generated like any return in it (see GetReturnDepth)
    if (node.kind == .RETURN && GetReturnDepth(data, cast(*Code_Return) node) != 0) return false;
 
-   if (node.kind == .DEFER && ((cast(*Code_Defer) node).is_backticked || IsMacroCallerScope(data, (cast(*Code_Defer) node).scope_argument))) {
+   if (node.kind == .DEFER && (IsMacroCallerScope(data, (cast(*Code_Defer) node).scope_argument))) {
       // it goes under the defers of the macro so it runs after them, when the scope the macro is called from ends
       base := *data.macroDeferBases[data.macroDeferBases.count - 1];
       array_insert_at(*data.deferStack, cast(*Code_Defer) node, base.*);
