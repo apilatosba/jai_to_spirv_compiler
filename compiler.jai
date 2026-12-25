@@ -1530,7 +1530,10 @@ CompareType :: (a_: *Type_Info, b_: *Type_Info) -> bool {
          // if you need structs with different storage class pointers then you need to create a new struct.
          tisA := cast(*Type_Info_Struct) a;
          tisB := cast(*Type_Info_Struct) b;
-         return tisA.name == tisB.name;
+         if (tisA.name != tisB.name) return false;
+
+         // anonymous structs and unions all have the same name (it is empty), and so can types in different scopes
+         return CompareStructMembers(tisA, tisB);
 
       case .ARRAY;
          tiaA := cast(*Type_Info_Array) a;
@@ -1573,6 +1576,52 @@ CompareType :: (a_: *Type_Info, b_: *Type_Info) -> bool {
    }
 }
 
+
+// the structs have the same name. what the members point to is only compared by name, a struct can point to itself
+CompareStructMembers :: (a: *Type_Info_Struct, b: *Type_Info_Struct) -> bool {
+   if (a == b) return true;
+   if (a.members.count != b.members.count) return false;
+   if ((a.textual_flags & .UNION) != (b.textual_flags & .UNION)) return false;
+
+   for a.members {
+      other := b.members[it_index];
+      if (it.name != other.name || it.offset_in_bytes != other.offset_in_bytes) return false;
+      if (!CompareMemberType(it.type, other.type)) return false;
+   }
+
+   return true;
+}
+
+CompareMemberType :: (a_: *Type_Info, b_: *Type_Info, isPointee := false) -> bool {
+   a := UnwindEnum(UnwindVariantsUpToDistinct(a_));
+   b := UnwindEnum(UnwindVariantsUpToDistinct(b_));
+   if (a == b) return true;
+   if (a.type != b.type || a.runtime_size != b.runtime_size) return false;
+
+   if a.type == {
+      case .INTEGER;
+         return (cast(*Type_Info_Integer) a).signed == (cast(*Type_Info_Integer) b).signed;
+
+      case .VARIANT;
+         return (cast(*Type_Info_Variant) a).name == (cast(*Type_Info_Variant) b).name;
+
+      case .STRUCT;
+         tisA := cast(*Type_Info_Struct) a;
+         tisB := cast(*Type_Info_Struct) b;
+         return tisA.name == tisB.name && (isPointee || CompareStructMembers(tisA, tisB));
+
+      case .ARRAY;
+         tiaA := cast(*Type_Info_Array) a;
+         tiaB := cast(*Type_Info_Array) b;
+         if (tiaA.array_type != tiaB.array_type || tiaA.array_count != tiaB.array_count) return false;
+         return CompareMemberType(tiaA.element_type, tiaB.element_type, isPointee || tiaA.array_type != .FIXED);
+
+      case .POINTER;
+         return CompareMemberType((cast(*Type_Info_Pointer) a).pointer_to, (cast(*Type_Info_Pointer) b).pointer_to, isPointee = true);
+   }
+
+   return true;
+}
 
 // == must be defined on T
 ArrayEquals :: (a: [] $T, b: [] T) -> bool {
@@ -1804,6 +1853,8 @@ CompilationData :: struct {
    pointerIterators:                         Table(*Code_Declaration, *Code_For); // the it of a for * loop. it is the address of the element, see the .FOR case of DetermineCodeNodeTypes
    pointerValues:                            Table(*Code_Declaration, PointerValue); // variables that are a pointer that is not stored anywhere, see PointerValue
    loopBases:                                Table(*Code_Declaration, LoopBase); // see LoopBase
+   unionAddresses:                           [..] UnionAddress; // see UnionAddress
+   matrixPointersWithLayout:                 Table(SSAId, bool); // see GetPointerWithMatrixLayout
    arrayParameters:                          Table(*Code_Declaration, *Code_Declaration); // a [] parameter of a procedure or a macro that is given an array that cant be viewed (a mesh output, a workgroup or local array) is that array, see BindArrayArguments
    pointerParameters:                        Table(*Code_Declaration, *TypeInfoPointer); // a pointer parameter of a procedure that is given a pointer to a local, workgroup... variable, see BindPointerArguments
    interfaceVariableIdentifiers:             [..] Identifier; // other global variables the entry point uses (workgroup variables)
@@ -2732,7 +2783,7 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
                );
             }
 
-            for GetStructMembers(tis) {
+            for GetSpirvStructMembers(tis) {
                WriteSingleInstruction(
                   *b,
                   .MemberDecorate,
@@ -3022,6 +3073,11 @@ WriteSingleInstructionIfReachable :: (b: *BuilderType, blockReachableFlag: *bool
 
 // i think it is fine to do == on *Type_Info here since all the types come from metaprogram workspace Clueless    - apila, 23/05/26
 WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
+   for operands {
+      if (it.type != cast(*Type_Info) SSAId) continue;
+      assert(!IsUnionAddress(it.value_pointer.(*SSAId).*), "% cant use the address of a member of a union that is not in buffer memory, it is not a pointer in spirv (see UnionAddress)", op);
+   }
+
    #if SPIRV_BUILDER_TYPE == .String {
       if op == {
          case .Capability; {
@@ -6599,7 +6655,9 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             operands: [..] Any;
             array_add(*operands, GetSSAId(data, identifier));
 
-            for GetStructMembers(tis) {
+            for GetSpirvStructMembers(tis) {
+               assert((it.flags & .OVERLAY) == 0, "%.% is an #overlay of another member, the members of a spirv struct cant overlap. use a union", tis.name, it.name);
+
                memberType := ConvertJaiTypeIfNecessary(it.type, it.notes);
                if (ti.type == TYPE_INFO_DECORATIONLESS_COPY_OF_STRUCT_TAG) memberType = GetFunctionStorageClassType(memberType);
 
@@ -7936,7 +7994,16 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
          assert(type.type == .STRUCT, "type: %, loc: %", type.*, GetLocationString(node));
 
          tis := cast(*Type_Info_Struct) type;
-         memberExpressions := GetStructLiteralMemberExpressions(cl, tis);
+         if (IsUnion(tis)) {
+            unionSSAId, unionIdentifier := GenerateUnionLiteral(data, cl, type, general, function, currentFunction);
+            if (identifierOut != null) identifierOut.* = unionIdentifier;
+            RETURN(unionSSAId, type);
+         }
+
+         memberExpressions := GetStructLiteralMemberExpressions(data, cl, tis);
+         for memberExpressions {
+            if (it == null) AssertUnionDefaultsInLiteral(data, general, function, currentFunction, GetStructMembers(tis)[it_index].type, node);
+         }
 
          isConstant := IsStructLiteralConstant(data, cl);
          if (isConstant) {
@@ -9061,6 +9128,7 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          tip := cast(*TypeInfoPointer) pointerSpirvType;
          assert(tip.storageClass == .PhysicalStorageBuffer || tip.storageClass == .Workgroup || tip.storageClass == .TaskPayloadWorkgroupEXT, "atomics are on buffer memory, workgroup variables or the task payload, not on % memory. loc: %", tip.storageClass, GetLocationString(node));
          if (identifierName != ATOMIC_LOAD_FUNCTION_NAME) AssertWritable(data, tip, node);
+         assert(!IsUnionAddress(pointerSSAId), "atomics on a member of a union in % memory are not possible, it is not a pointer in spirv (its tag is, and so are the members of a union in buffer memory). loc: %", tip.storageClass, GetLocationString(node));
 
          valueType := tip.pointerTo;
          info, isNumeric := GetNumericInfo(valueType);
@@ -12471,6 +12539,9 @@ CollectNumericUses :: (type: *Type_Info, uses: *NumericUses, visited: *VisitedTy
    if type.type == {
       case .STRUCT;
          for GetStructMembers(cast(*Type_Info_Struct) type)  CollectNumericUses(ConvertJaiTypeIfNecessary(it.type, it.notes), uses, visited, followPointers);
+         if (IsUnion(type)) {
+            for GetSpirvStructMembers(cast(*Type_Info_Struct) type)  CollectNumericUses(it.type, uses, visited, followPointers); // the storage
+         }
       case TYPE_INFO_DECORATIONLESS_COPY_OF_STRUCT_TAG;
          CollectNumericUses((cast(*TypeInfoDecorationlessCopyOfStruct) type).copyOf, uses, visited, followPointers);
       case .ARRAY;
@@ -12620,8 +12691,16 @@ alignof :: (type: *Type_Info) -> s64 {
 // if you are sure that it can't be PhysicalStorageBuffer, you can directly use WriteSingleInstructionIfReachable.
 // type: spirv type of the thing you store
 Store :: (data: *CompilationData, b: *BuilderType, storeTo: SSAId, storeWhat: SSAId, storingToPhysicalStorageBuffer: bool, type: *Type_Info) {
+   if (IsUnionAddress(storeTo)) {
+      StoreToUnion(data, b, GetUnionAddress(data, storeTo), storeWhat, type);
+      return;
+   }
+
+   pointerSSAId := storeTo;
+   if (storingToPhysicalStorageBuffer) pointerSSAId = GetPointerWithMatrixLayout(data, b, storeTo, type);
+
    operands: [..] Any;
-   array_add(*operands, storeTo);
+   array_add(*operands, pointerSSAId);
    array_add(*operands, storeWhat);
 
    if (storingToPhysicalStorageBuffer) {
@@ -12639,12 +12718,17 @@ Store :: (data: *CompilationData, b: *BuilderType, storeTo: SSAId, storeWhat: SS
 // maybe only do Aligned only if you are loading from a physical storage buffer.
 // tho this requires one additional argument to be passed
 Load :: (data: *CompilationData, b: *BuilderType, typeIdentifier: Identifier, loadFrom: SSAId, loadingFromPhysicalStorageBuffer: bool) -> SSAId {
+   if (IsUnionAddress(loadFrom)) return LoadFromUnion(data, b, typeIdentifier._type, GetUnionAddress(data, loadFrom));
+
+   pointerSSAId := loadFrom;
+   if (loadingFromPhysicalStorageBuffer) pointerSSAId = GetPointerWithMatrixLayout(data, b, loadFrom, typeIdentifier._type);
+
    dereferencedSSAId := GetNextSSAId(data);
 
    operands: [..] Any;
    array_add(*operands, GetSSAId(data, typeIdentifier));
    array_add(*operands, dereferencedSSAId);
-   array_add(*operands, loadFrom);
+   array_add(*operands, pointerSSAId);
 
    if (loadingFromPhysicalStorageBuffer) {
       array_add(*operands, SpvMemoryAccessMask.AlignedMask, alignof(typeIdentifier._type));
@@ -12658,6 +12742,39 @@ Load :: (data: *CompilationData, b: *BuilderType, typeIdentifier: Identifier, lo
    );
 
    return dereferencedSSAId;
+}
+
+//
+// the stride of the columns of a matrix can only be given to a member of a struct (MatrixStride), a pointer to a matrix (or to an array of matrices) cant have it.
+// so a matrix pointer only knows the stride if it is the result of an access chain that went through a struct. any other one (loaded from memory, p + 1, p[1],
+// a cast, the data of an array view...) doesnt: it is valid spirv but every column is the first one.
+// such a pointer is cast to a pointer to a struct that has nothing but the matrix, and the matrix is accessed through it.
+//
+// use this on the pointer before accessing the memory. returns the pointer itself if it doesnt point to matrices or already knows the stride.
+// pointeeType: what the pointer points to
+//
+GetPointerWithMatrixLayout :: (data: *CompilationData, b: *BuilderType, pointerSSAId: SSAId, pointeeType: *Type_Info) -> SSAId {
+   if (!IsMatrixOrArrayOfMatrices(pointeeType)) return pointerSSAId;
+   if (table_contains(*data.matrixPointersWithLayout, pointerSSAId)) return pointerSSAId;
+
+   wrapperMembers := NewArray(1, Type_Info_Struct_Member);
+   wrapperMembers[0].name = "matrix";
+   wrapperMembers[0].type = pointeeType;
+
+   wrapper := New(Type_Info_Struct);
+   wrapper.type = .STRUCT;
+   wrapper.name = "__matrix_wrapper__";
+   wrapper.runtime_size = pointeeType.runtime_size;
+   wrapper.members = wrapperMembers;
+
+   wrapperSSAId := EmitValue(data, b, .Bitcast, GetPointerType(wrapper, .PhysicalStorageBuffer), pointerSSAId);
+   return EmitAccessChain(data, b, GetPointerTypeIdentifier(pointeeType, .PhysicalStorageBuffer), wrapperSSAId, .[S32Constant(data, 0)]);
+}
+
+IsMatrixOrArrayOfMatrices :: (type_: *Type_Info) -> bool {
+   type := type_;
+   while (type.type == .ARRAY && (cast(*Type_Info_Array) type).array_type == .FIXED)  type = (cast(*Type_Info_Array) type).element_type;
+   return IsMatrixType(type);
 }
 
 // this function is used to determine whether i should use OpConstantComposite or OpCompositeConstruct
@@ -12803,24 +12920,34 @@ GetDefaultValueIdentifier :: (data: *CompilationData, general: *BuilderType, fun
 
    assert(type.type == .STRUCT);
    tis := cast(*Type_Info_Struct) type;
+   if (IsUnion(tis)) {
+      unionIdentifier := GetUnionDefaultValue(data, general, function, currentFunction, tis);
+      return unionIdentifier;
+   }
+
    identifier.compositeLiteral.arguments = NewArray(GetStructMembers(tis).count, *Identifier);
 
    for GetStructMembers(tis) {
-      memberType := ConvertJaiTypeIfNecessary(it.type, it.notes);
       member := New(Identifier);
-
-      defaultValue := GetStructMemberDefaultValue(tis, it_index);
-      if (defaultValue != null) {
-         DetermineCodeNodeTypes(data, defaultValue);
-         _ := GenerateInstructions(data, defaultValue, general, function, currentFunction, .{ spirvShouldHaveBeenType = memberType }, identifierOut = member);
-         assert(member.type != .Invalid, "the default value of %.% is not a constant. loc: %", tis.name, it.name, GetLocationString(defaultValue));
-      } else {
-         member.* = GetDefaultValueIdentifier(data, general, function, currentFunction, memberType);
-      }
-
+      member.* = GetMemberDefaultIdentifier(data, general, function, currentFunction, tis, it_index);
       identifier.compositeLiteral.arguments[it_index] = member;
    }
 
+   return identifier;
+}
+
+// the default value of a member from the struct definition, or the default value of its type
+GetMemberDefaultIdentifier :: (data: *CompilationData, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, tis: *Type_Info_Struct, memberIndex: int) -> Identifier {
+   member := GetStructMembers(tis)[memberIndex];
+   memberType := ConvertJaiTypeIfNecessary(member.type, member.notes);
+
+   defaultValue := GetStructMemberDefaultValue(tis, memberIndex);
+   if (defaultValue == null) return GetDefaultValueIdentifier(data, general, function, currentFunction, memberType);
+
+   identifier: Identifier;
+   DetermineCodeNodeTypes(data, defaultValue);
+   _ := GenerateInstructions(data, defaultValue, general, function, currentFunction, .{ spirvShouldHaveBeenType = memberType }, identifierOut = *identifier);
+   assert(identifier.type != .Invalid, "the default value of %.% is not a constant. loc: %", tis.name, member.name, GetLocationString(defaultValue));
    return identifier;
 }
 
@@ -12899,6 +13026,7 @@ GetFunctionStorageClassType :: (type: *Type_Info) -> *Type_Info {
 // the inputs and outputs of a stage (the mesh outputs, the fragment inputs) must not have offset decorations either.
 // the same struct can also be in a buffer where it needs them, so the interface variables use the decorationless copy of the struct.
 GetInterfaceType :: (type: *Type_Info) -> *Type_Info {
+   assert(!DoesTypeContainUnion(type), "% has a union in it, an input or output of a stage cant have one: its members would need different locations and interpolation", TypeName(type));
    return GetFunctionStorageClassType(type);
 }
 
@@ -13038,7 +13166,7 @@ GenerateSwitch :: (data: *CompilationData, ci: *Code_If, general: *BuilderType, 
 // null means the member gets the default value of its type (see GetDefaultValueIdentifier).
 //
 // named arguments are given by the compiler as "member = x" binary operators.
-GetStructLiteralMemberExpressions :: (literal: *Code_Literal, tis: *Type_Info_Struct) -> [] *Code_Node {
+GetStructLiteralMemberExpressions :: (data: *CompilationData, literal: *Code_Literal, tis: *Type_Info_Struct) -> [] *Code_Node {
    assert(literal.value_type == .STRUCT);
 
    result := NewArray(GetStructMembers(tis).count, *Code_Node);
@@ -13061,12 +13189,23 @@ GetStructLiteralMemberExpressions :: (literal: *Code_Literal, tis: *Type_Info_St
 
          result[memberIndex] = cbo.right;
          given[memberIndex] = true;
+      } else if (IsUnion(tis) && it_index == 1) {
+         // .{ .Circle, 2 }, the value is of the member the tag selects
+         tag, isConstant := EvaluateConstant(data, literal.struct_literal_info.arguments[0]);
+         assert(isConstant && tag.kind == .Int, "the tag is not a constant. loc: %", GetLocationString(it));
+         memberIndex := GetMemberOfTag(tis, tag.bits);
+         assert(memberIndex != -1, "the tag doesnt select a member of %. loc: %", tis.name, GetLocationString(it));
+         result[memberIndex] = it;
+         given[memberIndex] = true;
       } else {
          assert(it_index < GetStructMembers(tis).count, "too many arguments. loc: %", GetLocationString(it));
          result[it_index] = it;
          given[it_index] = true;
       }
    }
+
+   // the members of a union that are not given dont have a value, see GenerateUnionLiteral
+   if (IsUnion(tis)) return result;
 
    for * result {
       if (!given[it_index]) it.* = GetStructMemberDefaultValue(tis, it_index);
@@ -13097,7 +13236,7 @@ DetermineStructLiteralTypes :: (data: *CompilationData, literal: *Code_Literal, 
    found, value := table_find(*data.codeNodeTypes, literal);
    if (found) return value;
 
-   for GetStructLiteralMemberExpressions(literal, tis) {
+   for GetStructLiteralMemberExpressions(data, literal, tis) {
       if (it == null) continue;
 
       memberType := GetStructMembers(tis)[it_index].type;
@@ -13119,10 +13258,8 @@ GetStructMemberDefaultValue :: (tis: *Type_Info_Struct, memberIndex: int) -> *Co
 
    name := GetStructMembers(tis)[memberIndex].name;
    for cs.block.statements {
-      if (it.kind != .DECLARATION) continue;
-
-      cd := cast(*Code_Declaration) it;
-      if (cd.name != name) continue;
+      cd := GetMemberDeclaration(it);
+      if (cd == null || cd.name != name) continue;
 
       if (cd.expression == null) return null;
       if (cd.flags & .IS_UNINITIALIZED) return null;
@@ -13142,7 +13279,7 @@ IsStructLiteralConstant :: (data: *CompilationData, literal: *Code_Literal) -> b
             if (literal.value_type == .STRUCT) {
                type := GetNodeType(literal);
                assert(type.type == .STRUCT, "loc: %", GetLocationString(literal));
-               array = GetStructLiteralMemberExpressions(literal, xx type);
+               array = GetStructLiteralMemberExpressions(data, literal, xx type);
             } else {
                array = literal.array_literal_info.array_members;
             }
@@ -13719,7 +13856,9 @@ DoProcedureCallBase :: (baseNode: *Code_Procedure_Call, caller := #scope_caller)
    caller.currentBaseSpirvType.* = outSpirvType;
 }
 
-DoMemberAccess :: (tis: *Type_Info_Struct, right: *Code_Node, indices: *[..] SSAId, literalIndices: *[..] int, isBaseSpirvPointer: bool, caller := #scope_caller) #expand {
+// structType: the struct (or the decorationless copy of it) that the base and the indices access
+DoMemberAccess :: (structType: *Type_Info, right: *Code_Node, indices: *[..] SSAId, literalIndices: *[..] int, caller := #scope_caller) #expand {
+   tis := cast(*Type_Info_Struct) GetDecoratedType(structType);
    assert(right.kind == .IDENT, "if you are accessing a struct indexer it is not yet implemented! right.kind: %, struct name: %, loc: %", right.kind, tis.name, right.location);
    ci := cast(*Code_Ident) right;
 
@@ -13727,8 +13866,26 @@ DoMemberAccess :: (tis: *Type_Info_Struct, right: *Code_Node, indices: *[..] SSA
    path := GetMemberPath(tis, ci.name);
    assert(path.count > 0, "not a member of struct! struct: %, member: %", tis.name, ci.name);
 
+   currentType := structType;
    for memberIndex: path {
-      if (isBaseSpirvPointer) {
+      currentStruct := cast(*Type_Info_Struct) UnwindVariantsAllTheWay(GetDecoratedType(currentType));
+      member := GetStructMembers(currentStruct)[memberIndex];
+      isTag := IsTaggedUnion(currentStruct) && memberIndex == 0;
+
+      parentType := currentType;
+      memberType := GetSpirvMemberType(parentType, member);
+      currentType = memberType;
+
+      if (IsUnionAddress(caller.currentBaseSSAId.*)) {
+         // a member of something that is in a union
+         caller.currentBaseSSAId.* = OffsetUnionAddress(caller.data, caller.currentBaseSSAId.*, member.offset_in_bytes);
+         caller.currentBaseSpirvType.* = GetPointerType(memberType, (cast(*TypeInfoPointer) caller.currentBaseSpirvType.*).storageClass);
+         caller.unionAccess.entered = true;
+      } else if (IsUnion(currentStruct) && !isTag) {
+         isCopy := EnterUnion(caller.data, caller.b, parentType, member, caller.currentBaseSSAId, caller.currentBaseSpirvType, indices, literalIndices);
+         caller.unionAccess.entered = true;
+         if (isCopy) caller.unionAccess.isCopy = true;
+      } else if (caller.currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG) {
          memberIndexIdentifier: Identifier = .{ type = .IntLiteral, intLiteral = .{ unsigned = false, value._s64 = memberIndex, bitSize = 32 } };
          memberIndexSSAId := GetSSAId(caller.data, memberIndexIdentifier);
          array_add(indices, memberIndexSSAId);
@@ -13865,8 +14022,12 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
                                        literalIndices: *[..] int,
                                        currentBaseSpirvType: *Type_Info) -> SSAId, spirvType: *Type_Info #expand {
       if (currentBaseSpirvType.type == TYPE_INFO_POINTER_TAG) {
-         returnTypeIdentifier := GetPointerTypeIdentifier(jaiReturnType, currentBaseSpirvType.(*TypeInfoPointer).storageClass);
-         pointerSSAId := EmitAccessChain(data, b, returnTypeIdentifier, baseSSAId, indices.*);
+         basePointerType := currentBaseSpirvType.(*TypeInfoPointer);
+         basePointerSSAId := baseSSAId;
+         if (basePointerType.storageClass == .PhysicalStorageBuffer) basePointerSSAId = GetPointerWithMatrixLayout(data, b, baseSSAId, basePointerType.pointerTo);
+
+         returnTypeIdentifier := GetPointerTypeIdentifier(jaiReturnType, basePointerType.storageClass);
+         pointerSSAId := EmitAccessChain(data, b, returnTypeIdentifier, basePointerSSAId, indices.*);
          array_reset(indices);
          return pointerSSAId, xx returnTypeIdentifier._type;
       } else {
@@ -13877,8 +14038,13 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
       }
    }
 
+   UnionAccess :: struct {
+      entered: bool; // the base became the address of a member of a union (see EnterUnion), so there can be no indices after a member access
+      isCopy:  bool; // the base is a copy of a value
+   }
+
    // treat indices, currentBaseSSAId as capture variables.
-   Helper :: (data: *CompilationData, b: *BuilderType, cbo: *Code_Binary_Operator, currentBaseSpirvType: **Type_Info, currentBaseSSAId: *SSAId, indices: *[..] SSAId, literalIndices: *[..] int, lastAccessOperation: **Code_Binary_Operator, currentFunction: *Code_Procedure_Header) {
+   Helper :: (data: *CompilationData, b: *BuilderType, cbo: *Code_Binary_Operator, currentBaseSpirvType: **Type_Info, currentBaseSSAId: *SSAId, indices: *[..] SSAId, literalIndices: *[..] int, lastAccessOperation: **Code_Binary_Operator, unionAccess: *UnionAccess, currentFunction: *Code_Procedure_Header) {
       left := SkipScopeAccess(cbo.left); // caller.x.y is x.y
       leftType := GetNodeType(left);
       leftType = UnwindVariantsAllTheWay(leftType);
@@ -13895,7 +14061,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
             elementStruct := elementType;
             if (elementStruct.type == TYPE_INFO_DECORATIONLESS_COPY_OF_STRUCT_TAG) elementStruct = (cast(*TypeInfoDecorationlessCopyOfStruct) elementStruct).copyOf;
             assert(elementStruct.type == .STRUCT, "loc: %", GetLocationString(cbo));
-            DoMemberAccess(cast(*Type_Info_Struct) elementStruct, cbo.right, indices, literalIndices, currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG);
+            DoMemberAccess(elementType, cbo.right, indices, literalIndices);
 
             lastAccessOperation.* = cbo;
             return;
@@ -13907,7 +14073,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
             cboLeft := cast(*Code_Binary_Operator) left;
             if (cboLeft.operator_type == #char "." || // member access and pointer access
                 cboLeft.operator_type == .ARRAY_SUBSCRIPT) {
-               Helper(data, b, cboLeft, currentBaseSpirvType, currentBaseSSAId, indices, literalIndices, lastAccessOperation, currentFunction);
+               Helper(data, b, cboLeft, currentBaseSpirvType, currentBaseSSAId, indices, literalIndices, lastAccessOperation, unionAccess, currentFunction);
             } else {
                // any other operator, (p + 1).x for example. its value is put in a variable like the other expressions below
                currentBaseSSAId.*, currentBaseSpirvType.* = MaterializeValue(data, b, left, currentFunction);
@@ -13937,7 +14103,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
                      currentBaseSSAId.* = loopBase.addressSSAId;
                      currentBaseSpirvType.* = GetPointerType(baseType, loopBase.storageClass);
                   } else if (isUsingAccess) {
-                     Helper(data, b, usingAccess, currentBaseSpirvType, currentBaseSSAId, indices, literalIndices, lastAccessOperation, currentFunction);
+                     Helper(data, b, usingAccess, currentBaseSpirvType, currentBaseSSAId, indices, literalIndices, lastAccessOperation, unionAccess, currentFunction);
                   } else if (ciBase.resolved_declaration.flags & .IS_CONSTANT) {
                      // a constant (a lookup table TABLE :: s32.[...]) doesnt exist in memory. it is put in a variable so it can be indexed
                      currentBaseSSAId.*, currentBaseSpirvType.* = MaterializeValue(data, b, baseNode, currentFunction);
@@ -13990,13 +14156,11 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
 
       if leftType.type == {
          case TYPE_INFO_DECORATIONLESS_COPY_OF_STRUCT_TAG; {
-            tidcos := cast(*TypeInfoDecorationlessCopyOfStruct) leftType;
-            DoMemberAccess(tidcos.copyOf, cbo.right, indices, literalIndices, currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG);
+            DoMemberAccess(leftType, cbo.right, indices, literalIndices);
          }
 
          case .STRUCT; {
-            tis := cast(*Type_Info_Struct) leftType;
-            DoMemberAccess(tis, cbo.right, indices, literalIndices, currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG);
+            DoMemberAccess(leftType, cbo.right, indices, literalIndices);
          }
 
          case .ARRAY; {
@@ -14004,7 +14168,10 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
 
             if tia.array_type == {
                case .FIXED; {
-                  if (currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG) {
+                  if (IsUnionAddress(currentBaseSSAId.*)) {
+                     currentBaseSSAId.* = IndexUnionAddress(data, b, currentBaseSSAId.*, cbo.right, tia.element_type.runtime_size, currentFunction);
+                     currentBaseSpirvType.* = GetPointerType(tia.element_type, (cast(*TypeInfoPointer) currentBaseSpirvType.*).storageClass);
+                  } else if (currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG) {
                      indexSSAId := GenerateInstructions(data, cbo.right, null, b, currentFunction, .{ spirvShouldHaveBeenType = cast(*Type_Info) s32 });
                      array_add(indices, indexSSAId);
                   } else if (cbo.right.kind == .LITERAL) {
@@ -14047,6 +14214,8 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
                case .VIEW; {
                   if cbo.operator_type == {
                      case .ARRAY_SUBSCRIPT; {
+                        defer unionAccess.isCopy = false; // what the view points to is not a copy
+
                         // array view is a syntactic sugar for Array_View_64.
                         //    array[x]
                         //    (array.data + x).*
@@ -14058,7 +14227,12 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
                         dataType.storageClass = .PhysicalStorageBuffer; // Clueeeee
                         dataType.pointerTo = tia.element_type;
 
-                        if (currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG) {
+                        if (IsUnionAddress(currentBaseSSAId.*)) {
+                           dataPointerType := cast(*TypeInfoPointer) GetPointerType(dataType, (cast(*TypeInfoPointer) currentBaseSpirvType.*).storageClass);
+                           dataAddressSSAId := OffsetUnionAddress(data, currentBaseSSAId.*, type_info(Array_View_64).members[ARRAY_VIEW_DATA_FIELD_INDEX].offset_in_bytes);
+                           currentBaseSSAId.* = IndexPointer(data, b, dataAddressSSAId, dataPointerType, cbo.right, currentFunction);
+                           currentBaseSpirvType.* = dataType;
+                        } else if (currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG) {
                            dataIndexIdentifier: Identifier = .{ type = .IntLiteral, intLiteral = .{ unsigned = false, value._s64 = ARRAY_VIEW_DATA_FIELD_INDEX, bitSize = 32 } };
                            dataIndexSSAId := GetSSAId(data, dataIndexIdentifier);
                            array_add(indices, dataIndexSSAId);
@@ -14086,7 +14260,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
                         // array.data or array.count
 
                         tis := GetArrayViewTypeInfo(tia.element_type);
-                        DoMemberAccess(tis, cbo.right, indices, literalIndices, currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG);
+                        DoMemberAccess(tis, cbo.right, indices, literalIndices);
                      }
 
                      case; assert(false);
@@ -14114,6 +14288,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
             // the pointer is a value when the base is a value (a parameter that is passed by value, see GetFunctionSpirvType) or a returned pointer.
             // otherwise the base is in memory and pointerSSAId below is the address where the pointer is stored
             isPointerValue := currentBaseSpirvType.*.type != TYPE_INFO_POINTER_TAG || left.kind == .PROCEDURE_CALL;
+            unionAccess.isCopy = false; // what it points to is not a copy
 
             pointerSpirvType: *TypeInfoPointer;
             pointerSSAId: SSAId;
@@ -14169,8 +14344,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
 
             if (cbo.operator_type == #char ".") {
                assert(tip.pointerTo.type == .STRUCT, "type: %", tip.pointerTo.type);
-               tis := cast(*Type_Info_Struct) tip.pointerTo;
-               DoMemberAccess(tis, cbo.right, indices, literalIndices, currentBaseSpirvType.*.type == TYPE_INFO_POINTER_TAG);
+               DoMemberAccess(tip.pointerTo, cbo.right, indices, literalIndices);
             }
          }
 
@@ -14187,7 +14361,8 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
    indices: [..] SSAId;
    literalIndices: [..] int;
    lastAccessOperation: *Code_Binary_Operator;
-   Helper(data, b, cbo, *currentBaseSpirvType, *currentBaseSSAId, *indices, *literalIndices, *lastAccessOperation, currentFunction);
+   unionAccess: UnionAccess;
+   Helper(data, b, cbo, *currentBaseSpirvType, *currentBaseSSAId, *indices, *literalIndices, *lastAccessOperation, *unionAccess, currentFunction);
    assert(currentBaseSpirvType != null);
    assert(currentBaseSSAId != 0);
    assert(lastAccessOperation != null);
@@ -14204,6 +14379,9 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
       assert(!(lastAccessOperation.operator_type == .ARRAY_SUBSCRIPT && leftType.type == TYPE_INFO_POINTER_TAG));
 
       lastAccessChainResultSSAId, lastAccessChainResultSpirvType = DoAccessChainOrCompositeExtract(data, b, jaiReturnType, currentBaseSSAId, *indices, *literalIndices, currentBaseSpirvType);
+   } else if (unionAccess.entered || IsUnionAddress(currentBaseSSAId)) {
+      lastAccessChainResultSSAId = currentBaseSSAId;
+      lastAccessChainResultSpirvType = currentBaseSpirvType;
    } else {
       // no indices were left over. meaning that the last operation was a pointer indexing or an array view
       // ...p[index]
@@ -14218,7 +14396,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
    }
 
    if (isLValue) {
-      assert(currentBaseSpirvType.type == TYPE_INFO_POINTER_TAG, "not an lvalue");
+      assert(currentBaseSpirvType.type == TYPE_INFO_POINTER_TAG && !unionAccess.isCopy, "not an lvalue. loc: %", GetLocationString(cbo));
 
       if (spirvType != null) spirvType.* = lastAccessChainResultSpirvType;
       return lastAccessChainResultSSAId;
@@ -14371,6 +14549,11 @@ EmitAccessChain :: (data: *CompilationData, b: *BuilderType, returnTypeIdentifie
    }
 
    WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .AccessChain, .. operands);
+
+   // the matrix is in a struct, or in something that is accessed with a pointer from GetPointerWithMatrixLayout
+   resultType := cast(*TypeInfoPointer) returnTypeIdentifier._type;
+   if (resultType.storageClass == .PhysicalStorageBuffer && IsMatrixOrArrayOfMatrices(resultType.pointerTo)) table_set(*data.matrixPointersWithLayout, resultSSAId, true);
+
    return resultSSAId;
 }
 
@@ -14390,7 +14573,8 @@ GetStructOfMemberDeclaration :: (declaration: *Code_Declaration) -> *Type_Info_S
    if (memberDeclarationStructs.count == 0) {
       for cs, tis: structDefinitions {
          for cs.block.statements {
-            if (it.kind == .DECLARATION) table_set(*memberDeclarationStructs, cast(*Code_Declaration) it, tis);
+            declaration := GetMemberDeclaration(it);
+            if (declaration != null) table_set(*memberDeclarationStructs, declaration, tis);
          }
       }
    }
@@ -14434,8 +14618,622 @@ GetUsingAccess :: (data: *CompilationData, ident: *Code_Ident, memberOf: *Type_I
    return null;
 }
 
+//
+// unions
+//
+// spirv has no unions, and the members of a struct cant overlap. a union becomes a struct of its tag (if it has one) and an array of unsigned integers, its storage:
+//    Shape :: union kind: Kind { .Circle ,, radius: f32; .Box ,, half: f32x2; }     ->     struct { kind: Kind; storage: [2] u32; }
+// the storage covers everything after the tag. its integers (units) are as big as the smallest scalar in the members, so a store to a member never touches the bytes around it.
+// the tag is an ordinary member. the other members are accessed depending on where the union is:
+//    - in buffer memory (PhysicalStorageBuffer) the address of the unit the member starts at is cast to a pointer to the member. it is a pointer like any other (see EnterUnion).
+//    - everywhere else (local variables, payloads, workgroup variables...) spirv doesnt allow casting pointers. the member is loaded and stored unit by unit (see UnionAddress).
+//
+UnionLayout :: struct {
+   hasTag:        bool;
+   offset:        s64; // of the storage in the union, in bytes
+   unit:          s64; // the size of an integer of the storage, in bytes
+   count:         s64; // the number of integers. 0 if the union has nothing but a tag, then it has no storage
+   spirvMembers:  [] Type_Info_Struct_Member; // the members of the spirv struct
+}
+
+unionLayouts: Table(*Type_Info_Struct, UnionLayout);
+
+IsUnion :: (type: *Type_Info) -> bool {
+   return type.type == .STRUCT && ((cast(*Type_Info_Struct) type).textual_flags & .UNION) != 0;
+}
+
+IsTaggedUnion :: (type: *Type_Info) -> bool {
+   return IsUnion(type) && ((cast(*Type_Info_Struct) type).textual_flags & .UNION_IS_TAGGED) != 0;
+}
+
+GetUnionLayout :: (tis: *Type_Info_Struct) -> UnionLayout {
+   found, existing := table_find(*unionLayouts, tis);
+   if (found) return existing;
+
+   assert(IsUnion(tis));
+   members := GetStructMembers(tis);
+
+   layout: UnionLayout;
+   layout.hasTag = IsTaggedUnion(tis); // the tag is always the first member
+   if (layout.hasTag) {
+      tagType := UnwindEnum(UnwindVariantsAllTheWay(members[0].type));
+      assert(tagType.type == .INTEGER, "the tag of union % is not an integer or an enum. a Type doesnt exist in a shader", tis.name);
+   }
+
+   spirvMembers: [..] Type_Info_Struct_Member;
+   if (layout.hasTag) array_add(*spirvMembers, members[0]);
+
+   layout.offset = tis.runtime_size;
+   layout.unit = 8;
+   for members {
+      if (layout.hasTag && it_index == 0) continue;
+      layout.offset = min(layout.offset, it.offset_in_bytes);
+      layout.unit = min(layout.unit, GetSmallestScalarSize(it.type));
+   }
+
+   size := tis.runtime_size - layout.offset;
+   if (size > 0) {
+      assert(layout.offset % layout.unit == 0 && size % layout.unit == 0, "the members of union % are not aligned to their scalars (#no_padding?), this is not supported", tis.name);
+      layout.count = size / layout.unit;
+
+      storageType := New(Type_Info_Array);
+      storageType.type = .ARRAY;
+      storageType.runtime_size = size;
+      storageType.array_type = .FIXED;
+      storageType.array_count = layout.count;
+      storageType.element_type = GetUnsignedType(layout.unit);
+
+      storage: Type_Info_Struct_Member;
+      storage.name = "__storage__";
+      storage.type = storageType;
+      storage.offset_in_bytes = layout.offset;
+      array_add(*spirvMembers, storage);
+   }
+
+   layout.spirvMembers = spirvMembers;
+   table_add(*unionLayouts, tis, layout);
+   return layout;
+}
+
+// the members of the spirv struct. they are the members of the jai struct (see GetStructMembers), except for a union
+GetSpirvStructMembers :: (tis: *Type_Info_Struct) -> [] Type_Info_Struct_Member {
+   if (IsUnion(tis)) return GetUnionLayout(tis).spirvMembers;
+   return GetStructMembers(tis);
+}
+
+// size: in bytes
+GetUnsignedType :: (size: s64, components := 1) -> *Type_Info {
+   return GetNumericType(.Unsigned, size * 8, components);
+}
+
+GetSmallestScalarSize :: (type_: *Type_Info) -> s64 {
+   type := UnwindEnum(UnwindVariantsAllTheWay(type_));
+
+   if type.type == {
+      case .INTEGER; #through;
+      case .FLOAT;   #through;
+      case .BOOL;    #through;
+      case .POINTER; #through;
+      case TYPE_INFO_POINTER_TAG;
+         return type.runtime_size;
+
+      case .ARRAY;
+         tia := cast(*Type_Info_Array) type;
+         return ifx tia.array_type == .FIXED then GetSmallestScalarSize(tia.element_type) else 8; // a view is a count and a pointer
+
+      case .STRUCT;
+         assert(!IsRayQueryOrHitObject(type), "a % cant be in a union", TypeName(type));
+         result := 8;
+         for GetStructMembers(cast(*Type_Info_Struct) type)  result = min(result, GetSmallestScalarSize(it.type));
+         return result;
+   }
+
+   assert(false, "a % cant be in a union", TypeName(type_));
+   return 0;
+}
+
+DoesTypeContainUnion :: (type_: *Type_Info) -> bool {
+   type := UnwindVariantsAllTheWay(GetDecoratedType(type_));
+   if (IsUnion(type)) return true;
+   if (type.type == .ARRAY && (cast(*Type_Info_Array) type).array_type == .FIXED) return DoesTypeContainUnion((cast(*Type_Info_Array) type).element_type);
+   if (type.type != .STRUCT) return false;
+
+   for GetStructMembers(cast(*Type_Info_Struct) type)  if (DoesTypeContainUnion(it.type)) return true;
+   return false;
+}
+
+// the type of a member in the spirv struct. the members of a decorationless copy are decorationless too
+GetSpirvMemberType :: (structType: *Type_Info, member: Type_Info_Struct_Member) -> *Type_Info {
+   type := ConvertJaiTypeIfNecessary(member.type, member.notes);
+   return ifx IsDecorationlessType(structType) then GetFunctionStorageClassType(type) else type;
+}
+
+// the index (in GetStructMembers) of the member a tag value selects: 1 for .Circle ,, radius: f32;
+// -1 if there is none, jai allows it
+GetMemberOfTag :: (tis: *Type_Info_Struct, tagValue: u64) -> int {
+   tagSize := GetStructMembers(tis)[0].type.runtime_size;
+   mask := ifx tagSize == 8 then U64_MAX else (cast(u64) 1 << (tagSize * 8)) - 1;
+
+   for tis.tagged_union_bindings {
+      if ((it.constant_value & mask) != (tagValue & mask)) continue;
+      for member: GetStructMembers(tis)  if (member.name == tis.members[it.member_index].name) return it_index;
+   }
+
+   return -1;
+}
+
+//
+// .Circle ,, radius: f32 = 1;     in the block of a union
+// the Compiler module declares the kind of this node but not the node itself (as of beta 0.3.003). this is what it looks like in memory.
+//
+CodeTaggedUnionBinding :: struct {
+   using base: Code_Node;
+   tag:         *Code_Node;
+   declaration: *Code_Declaration;
+}
+
+// the declaration in a statement of the block of a struct. null if it isnt one
+GetMemberDeclaration :: (statement: *Code_Node) -> *Code_Declaration {
+   if (statement.kind == .DECLARATION) return cast(*Code_Declaration) statement;
+   if (statement.kind != .TAGGED_UNION_BINDING) return null;
+
+   declaration := (cast(*CodeTaggedUnionBinding) statement).declaration;
+   assert(declaration != null && declaration.kind == .DECLARATION, "the layout of the tagged union bindings has changed in the jai compiler, see CodeTaggedUnionBinding. loc: %", GetLocationString(statement));
+   return declaration;
+}
+
+//
+// the address of a member (or of something in it) of a union that is not in buffer memory. it is not a pointer in spirv:
+// it is the pointer to the union and the offset in its storage. it is given a fake ssa id that is passed around like the id of a pointer:
+//    - Load and Store know it, they load and store the units
+//    - DoDotsAndArraySubscripts knows it, a member or an element of it is another UnionAddress
+// it must never be written in an instruction, WriteSingleInstruction checks this.
+//
+UnionAddress :: struct {
+   unionSSAId:    SSAId; // the pointer to the union
+   storageClass:  SpvStorageClass;
+   storageIndex:  s64;   // the index of the storage in the spirv struct
+   unit:          s64;   // see UnionLayout
+   offset:        s64;   // in bytes, in the storage
+   indexSSAId:    SSAId; // the part of the offset that is only known at runtime, in units (s32). 0 if there is none
+}
+
+UNION_ADDRESS_FIRST_ID: u32 : 0x8000_0000;
+
+IsUnionAddress :: (ssaId: SSAId) -> bool {
+   return cast(u32) ssaId >= UNION_ADDRESS_FIRST_ID && cast(u32) ssaId != U32_MAX; // U32_MAX is used for "not set"
+}
+
+AddUnionAddress :: (data: *CompilationData, address: UnionAddress) -> SSAId {
+   array_add(*data.unionAddresses, address);
+   return cast(SSAId) (UNION_ADDRESS_FIRST_ID + cast(u32) (data.unionAddresses.count - 1));
+}
+
+GetUnionAddress :: (data: *CompilationData, ssaId: SSAId) -> UnionAddress {
+   assert(IsUnionAddress(ssaId));
+   return data.unionAddresses[cast(u32) ssaId - UNION_ADDRESS_FIRST_ID];
+}
+
+OffsetUnionAddress :: (data: *CompilationData, ssaId: SSAId, bytes: s64) -> SSAId {
+   address := GetUnionAddress(data, ssaId);
+   address.offset += bytes;
+   return AddUnionAddress(data, address);
+}
+
+// address[indexNode], for a fixed array
+IndexUnionAddress :: (data: *CompilationData, b: *BuilderType, ssaId: SSAId, indexNode: *Code_Node, elementSize: s64, currentFunction: *Code_Procedure_Header) -> SSAId {
+   index, isConstant := EvaluateConstant(data, indexNode);
+   if (isConstant && index.kind == .Int) return OffsetUnionAddress(data, ssaId, (cast,no_check(s64) index.bits) * elementSize);
+
+   address := GetUnionAddress(data, ssaId);
+   assert(elementSize % address.unit == 0, "loc: %", GetLocationString(indexNode));
+
+   s32Type := cast(*Type_Info) s32;
+   indexSSAId := GenerateInstructions(data, indexNode, null, b, currentFunction, .{ spirvShouldHaveBeenType = s32Type });
+   if (elementSize != address.unit) indexSSAId = EmitValue(data, b, .IMul, s32Type, indexSSAId, S32Constant(data, elementSize / address.unit));
+   if (address.indexSSAId != 0)     indexSSAId = EmitValue(data, b, .IAdd, s32Type, address.indexSSAId, indexSSAId);
+
+   address.indexSSAId = indexSSAId;
+   return AddUnionAddress(data, address);
+}
+
+//
+// goes from the union to one of its members (not the tag).
+// the union is what the base and the indices access. after this the base is the address of the member and there are no indices.
+// returns true if the union was a value: it is copied to a variable, so the address is not of the union itself.
+//
+EnterUnion :: (data: *CompilationData, b: *BuilderType, unionType: *Type_Info, member: Type_Info_Struct_Member, baseSSAId: *SSAId, baseSpirvType: **Type_Info, indices: *[..] SSAId, literalIndices: *[..] int) -> isCopy: bool {
+   layout := GetUnionLayout(cast(*Type_Info_Struct) GetDecoratedType(unionType));
+   memberType := GetSpirvMemberType(unionType, member);
+   offset := member.offset_in_bytes - layout.offset;
+   storageIndex := ifx layout.hasTag then 1 else 0;
+
+   isCopy := baseSpirvType.*.type != TYPE_INFO_POINTER_TAG;
+   if (isCopy) {
+      // a value can be decorated although its node is not (a returned struct), the parts of it are too
+      variableType := GetFunctionStorageClassType(unionType);
+      valueType := ifx IsDecorationlessType(baseSpirvType.*) then variableType else GetDecoratedType(unionType);
+
+      unionSSAId := baseSSAId.*;
+      if (literalIndices.count > 0) unionSSAId = EmitCompositeExtract(data, b, .{ type = ._Type, _type = valueType }, unionSSAId, literalIndices.*);
+      array_reset(literalIndices);
+
+      if (!CompareType(variableType, valueType)) unionSSAId = EmitValue(data, b, .CopyLogical, variableType, unionSSAId);
+
+      pointerType := GetPointerType(variableType, .Function);
+      variableSSAId := GetNextSSAId(data);
+      WriteSingleInstruction(data.generalBuilder, .Variable, GetSSAId(data, .{ type = ._Type, _type = pointerType }), variableSSAId, SpvStorageClass.Function);
+      WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .Store, variableSSAId, unionSSAId);
+      baseSSAId.* = variableSSAId;
+      baseSpirvType.* = pointerType;
+   }
+
+   storageClass := (cast(*TypeInfoPointer) baseSpirvType.*).storageClass;
+   memberPointerType := GetPointerType(memberType, storageClass);
+
+   if (storageClass == .PhysicalStorageBuffer) {
+      // an empty struct has no unit in the storage if nothing else in the union has a size
+      unitType := GetUnsignedType(layout.unit);
+      assert(layout.count > 0 && offset % layout.unit == 0, "union: %, member: %", TypeName(unionType), member.name);
+
+      array_add(indices, S32Constant(data, storageIndex), S32Constant(data, offset / layout.unit));
+      memberSSAId := EmitAccessChain(data, b, GetPointerTypeIdentifier(unitType, storageClass), baseSSAId.*, indices.*);
+
+      if (!CompareType(memberType, unitType)) memberSSAId = EmitValue(data, b, .Bitcast, memberPointerType, memberSSAId);
+      baseSSAId.* = memberSSAId;
+   } else {
+      unionSSAId := baseSSAId.*;
+      if (indices.count > 0) unionSSAId = EmitAccessChain(data, b, GetPointerTypeIdentifier(unionType, storageClass), unionSSAId, indices.*);
+      baseSSAId.* = AddUnionAddress(data, .{ unionSSAId = unionSSAId, storageClass = storageClass, storageIndex = storageIndex, unit = layout.unit, offset = offset });
+   }
+
+   array_reset(indices);
+   baseSpirvType.* = memberPointerType;
+   return isCopy;
+}
+
+// an instruction that has a result
+EmitValue :: (data: *CompilationData, b: *BuilderType, op: SpvOp, type: *Type_Info, ssaIds: ..SSAId) -> SSAId {
+   resultSSAId := GetNextSSAId(data);
+   operands: [..] Any;
+   array_add(*operands, GetSSAId(data, .{ type = ._Type, _type = type }));
+   array_add(*operands, resultSSAId);
+   for ssaIds  array_add(*operands, ac(it));
+
+   WriteSingleInstructionIfReachable(b, *data.isBlockReachable, op, .. operands);
+   return resultSSAId;
+}
+
+S32Constant :: (data: *CompilationData, value: s64) -> SSAId {
+   return GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = false, value._s64 = value, bitSize = 32 } });
+}
+
+// size: in bytes
+UnsignedConstant :: (data: *CompilationData, value: u64, size: s64) -> SSAId {
+   return GetSSAId(data, UnsignedLiteral(value, size));
+}
+
+UnsignedLiteral :: (value: u64, size: s64) -> Identifier {
+   return .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = value, bitSize = size * 8 } };
+}
+
+GetUnionUnitPointer :: (data: *CompilationData, b: *BuilderType, address: UnionAddress, unitIndex: s64) -> SSAId {
+   indexSSAId := address.indexSSAId;
+   if (indexSSAId == 0)     indexSSAId = S32Constant(data, unitIndex);
+   else if (unitIndex != 0) indexSSAId = EmitValue(data, b, .IAdd, cast(*Type_Info) s32, indexSSAId, S32Constant(data, unitIndex));
+
+   return EmitAccessChain(data, b, GetPointerTypeIdentifier(GetUnsignedType(address.unit), address.storageClass), address.unionSSAId, .[S32Constant(data, address.storageIndex), indexSSAId]);
+}
+
+//
+// a value that is in the storage of a union, and the units a value is made of.
+// a value is taken apart into its scalars. a scalar that is bigger than a unit is a vector of units, OpBitcast converts between them
+// (the first component has the lowest bits, like the bytes in memory). an 8 byte scalar of 1 byte units goes through u32x2, vectors have at most 4 components.
+//
+LoadFromUnion :: (data: *CompilationData, b: *BuilderType, type: *Type_Info, address: UnionAddress) -> SSAId {
+   At :: (address: UnionAddress, bytes: s64) -> UnionAddress #expand {
+      result := address;
+      result.offset += bytes;
+      return result;
+   }
+
+   // returns an unsigned integer
+   LoadBits :: (data: *CompilationData, b: *BuilderType, address: UnionAddress, size: s64) -> SSAId {
+      assert(address.offset % address.unit == 0 && size % address.unit == 0, "a scalar in a union is not aligned (#no_padding?), this is not supported");
+      if (size == address.unit) {
+         unitPointer := GetUnionUnitPointer(data, b, address, address.offset / address.unit);
+         return Load(data, b, .{ type = ._Type, _type = GetUnsignedType(address.unit) }, unitPointer, false);
+      }
+
+      partSize := ifx size / address.unit > 4 then size / 2 else address.unit;
+      parts: [..] SSAId;
+      parts.allocator = temp;
+      for 0..size / partSize - 1  array_add(*parts, LoadBits(data, b, At(address, it * partSize), partSize));
+
+      vectorSSAId := EmitValue(data, b, .CompositeConstruct, GetUnsignedType(partSize, parts.count), .. parts);
+      return EmitValue(data, b, .Bitcast, GetUnsignedType(size), vectorSSAId);
+   }
+
+   parts: [..] SSAId;
+   parts.allocator = temp;
+
+   info, isNumeric := GetNumericInfo(type);
+   if (isNumeric) {
+      if (info.components > 1) {
+         componentType := GetNumericType(info.kind, info.bitSize, 1);
+         for 0..info.components - 1  array_add(*parts, LoadFromUnion(data, b, componentType, At(address, it * componentType.runtime_size)));
+         return EmitValue(data, b, .CompositeConstruct, type, .. parts);
+      }
+
+      size := ifx info.kind == .Bool then 1 else info.bitSize / 8;
+      bitsSSAId := LoadBits(data, b, address, size);
+      if (info.kind == .Bool)     return EmitValue(data, b, .INotEqual, type, bitsSSAId, UnsignedConstant(data, 0, size));
+      if (info.kind == .Unsigned) return bitsSSAId;
+      return EmitValue(data, b, .Bitcast, type, bitsSSAId);
+   }
+
+   if (type.type == TYPE_INFO_POINTER_TAG) {
+      assert((cast(*TypeInfoPointer) type).storageClass == .PhysicalStorageBuffer, "a pointer to % memory cant be stored in a union", (cast(*TypeInfoPointer) type).storageClass);
+      return EmitValue(data, b, .ConvertUToPtr, type, LoadBits(data, b, address, 8));
+   }
+
+   memoryType := UnwindVariantsAllTheWay(GetDecoratedType(type));
+   if (memoryType.type == .ARRAY) {
+      tia := cast(*Type_Info_Array) UnwindVariantsAllTheWay(type); // also a matrix, it is an array of its columns
+      if tia.array_type == {
+         case .FIXED;
+            for 0..tia.array_count - 1  array_add(*parts, LoadFromUnion(data, b, tia.element_type, At(address, it * tia.element_type.runtime_size)));
+         case .VIEW;
+            array_add(*parts, LoadFromUnion(data, b, cast(*Type_Info) s64, address));
+            array_add(*parts, LoadFromUnion(data, b, GetPointerType(tia.element_type, .PhysicalStorageBuffer), At(address, 8)));
+         case; assert(false, "array type: %", tia.array_type);
+      }
+      return EmitValue(data, b, .CompositeConstruct, type, .. parts);
+   }
+
+   assert(memoryType.type == .STRUCT, "a % cant be in a union", TypeName(type));
+   for GetSpirvStructMembers(cast(*Type_Info_Struct) memoryType)  array_add(*parts, LoadFromUnion(data, b, GetSpirvMemberType(type, it), At(address, it.offset_in_bytes)));
+   return EmitValue(data, b, .CompositeConstruct, type, .. parts);
+}
+
+UnionUnit :: struct {
+   index: s64; // from the start of the value
+   ssaId: SSAId;
+}
+
+// offset: where the value is, in bytes
+GetUnionUnits :: (data: *CompilationData, b: *BuilderType, valueSSAId: SSAId, type: *Type_Info, offset: s64, unit: s64, units: *[..] UnionUnit) {
+   // bits is an unsigned integer
+   SplitBits :: (data: *CompilationData, b: *BuilderType, bitsSSAId: SSAId, size: s64, offset: s64, unit: s64, units: *[..] UnionUnit) {
+      assert(offset % unit == 0 && size % unit == 0, "a scalar in a union is not aligned (#no_padding?), this is not supported");
+      if (size == unit) {
+         array_add(units, .{ index = offset / unit, ssaId = bitsSSAId });
+         return;
+      }
+
+      partSize := ifx size / unit > 4 then size / 2 else unit;
+      partCount := size / partSize;
+      vectorSSAId := EmitValue(data, b, .Bitcast, GetUnsignedType(partSize, partCount), bitsSSAId);
+      for 0..partCount - 1 {
+         partSSAId := EmitCompositeExtract(data, b, .{ type = ._Type, _type = GetUnsignedType(partSize) }, vectorSSAId, .[it]);
+         SplitBits(data, b, partSSAId, partSize, offset + it * partSize, unit, units);
+      }
+   }
+
+   Part :: (partType: *Type_Info, index: s64, partOffset: s64, caller := #scope_caller) #expand {
+      partSSAId := EmitCompositeExtract(caller.data, caller.b, .{ type = ._Type, _type = partType }, caller.valueSSAId, .[index]);
+      GetUnionUnits(caller.data, caller.b, partSSAId, partType, caller.offset + partOffset, caller.unit, caller.units);
+   }
+
+   info, isNumeric := GetNumericInfo(type);
+   if (isNumeric) {
+      if (info.components > 1) {
+         componentType := GetNumericType(info.kind, info.bitSize, 1);
+         for 0..info.components - 1  Part(componentType, it, it * componentType.runtime_size);
+         return;
+      }
+
+      size := ifx info.kind == .Bool then 1 else info.bitSize / 8;
+      bitsSSAId := valueSSAId;
+      if (info.kind == .Bool)          bitsSSAId = EmitValue(data, b, .Select, GetUnsignedType(size), valueSSAId, UnsignedConstant(data, 1, size), UnsignedConstant(data, 0, size));
+      else if (info.kind != .Unsigned) bitsSSAId = EmitValue(data, b, .Bitcast, GetUnsignedType(size), valueSSAId);
+      SplitBits(data, b, bitsSSAId, size, offset, unit, units);
+      return;
+   }
+
+   if (type.type == TYPE_INFO_POINTER_TAG) {
+      assert((cast(*TypeInfoPointer) type).storageClass == .PhysicalStorageBuffer, "a pointer to % memory cant be stored in a union", (cast(*TypeInfoPointer) type).storageClass);
+      SplitBits(data, b, EmitValue(data, b, .ConvertPtrToU, GetUnsignedType(8), valueSSAId), 8, offset, unit, units);
+      return;
+   }
+
+   memoryType := UnwindVariantsAllTheWay(GetDecoratedType(type));
+   if (memoryType.type == .ARRAY) {
+      tia := cast(*Type_Info_Array) UnwindVariantsAllTheWay(type);
+      if tia.array_type == {
+         case .FIXED;
+            for 0..tia.array_count - 1  Part(tia.element_type, it, it * tia.element_type.runtime_size);
+         case .VIEW;
+            Part(cast(*Type_Info) s64, 0, 0);
+            Part(GetPointerType(tia.element_type, .PhysicalStorageBuffer), 1, 8);
+         case; assert(false, "array type: %", tia.array_type);
+      }
+      return;
+   }
+
+   assert(memoryType.type == .STRUCT, "a % cant be in a union", TypeName(type));
+   for GetSpirvStructMembers(cast(*Type_Info_Struct) memoryType)  Part(GetSpirvMemberType(type, it), it_index, it.offset_in_bytes);
+}
+
+StoreToUnion :: (data: *CompilationData, b: *BuilderType, address: UnionAddress, valueSSAId: SSAId, type: *Type_Info) {
+   units: [..] UnionUnit;
+   GetUnionUnits(data, b, valueSSAId, type, address.offset, address.unit, *units);
+
+   for units {
+      unitPointer := GetUnionUnitPointer(data, b, address, it.index);
+      Store(data, b, unitPointer, it.ssaId, false, GetUnsignedType(address.unit));
+   }
+}
+
+//
+// union constants. the bytes of the members are put in the storage at compile time.
+//
+
+// writes what the constant is in memory to the start of bytes
+WriteConstantBytes :: (identifier: Identifier, type: *Type_Info, bytes: [] u8) {
+   memset(bytes.data, 0, type.runtime_size);
+
+   if identifier.type == {
+      case .NullConstant;
+      case .IntLiteral;     memcpy(bytes.data, *identifier.intLiteral.value._u64, identifier.intLiteral.bitSize / 8);
+      case .FloatLiteral;   memcpy(bytes.data, *identifier.floatLiteral, 4);
+      case .Float64Literal; memcpy(bytes.data, *identifier.float64Literal, 8);
+      case .BoolLiteral;    bytes[0] = ifx identifier.boolLiteral then cast(u8) 1 else 0;
+
+      case .CompositeLiteral;
+         compositeType := UnwindVariantsAllTheWay(GetDecoratedType(identifier.compositeLiteral.type));
+         for argument, index: identifier.compositeLiteral.arguments {
+            if (compositeType.type == .ARRAY) {
+               elementType := (cast(*Type_Info_Array) compositeType).element_type;
+               WriteConstantBytes(argument.*, elementType, array_view(bytes, index * elementType.runtime_size));
+            } else {
+               member := GetSpirvStructMembers(cast(*Type_Info_Struct) compositeType)[index];
+               WriteConstantBytes(argument.*, member.type, array_view(bytes, member.offset_in_bytes));
+            }
+         }
+
+      case; assert(false, "a constant in a union cant be %", identifier.type);
+   }
+}
+
+// bytes: of the whole union. the tag is given seperately, it is ignored if the union doesnt have one
+MakeUnionConstant :: (tis: *Type_Info_Struct, tag: Identifier, bytes: [] u8) -> Identifier {
+   layout := GetUnionLayout(tis);
+   arguments: [..] *Identifier;
+
+   if (layout.hasTag) {
+      tagArgument := New(Identifier);
+      tagArgument.* = tag;
+      array_add(*arguments, tagArgument);
+   }
+
+   if (layout.count > 0) {
+      storageType := layout.spirvMembers[layout.spirvMembers.count - 1].type;
+      storage := New(Identifier);
+      storage.* = .{ type = .CompositeLiteral, compositeLiteral = .{ type = storageType } };
+      storage.compositeLiteral.arguments = NewArray(layout.count, *Identifier);
+
+      for * storage.compositeLiteral.arguments {
+         value: u64;
+         memcpy(*value, bytes.data + layout.offset + it_index * layout.unit, layout.unit);
+         unit := New(Identifier);
+         unit.* = UnsignedLiteral(value, layout.unit);
+         it.* = unit;
+      }
+      array_add(*arguments, storage);
+   }
+
+   return .{ type = .CompositeLiteral, compositeLiteral = .{ type = cast(*Type_Info) tis, arguments = arguments } };
+}
+
+//
+// like jai, a tagged union that is declared without a value has the default tag, and the default value of the member that tag selects. the rest is zero.
+//
+// a struct literal that doesnt give the union a value (T.{}, or a literal of a struct that has the union as a member) should be the same,
+// but jai (as of beta 0.3.003) writes the default values of all the members in order there, so the last one wins. likeLiteral returns that.
+//
+GetUnionDefaultValue :: (data: *CompilationData, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, tis: *Type_Info_Struct, likeLiteral := false) -> Identifier, bytes: [] u8 {
+   assert(IsTaggedUnion(tis), "union % has no tag but its members have default values, jai doesnt define which one it gets. give the union a tag or remove the default values", tis.name);
+
+   bytes := NewArray(tis.runtime_size, u8);
+   tag := GetMemberDefaultIdentifier(data, general, function, currentFunction, tis, 0);
+   tagValue: u64;
+   WriteConstantBytes(tag, GetStructMembers(tis)[0].type, bytes);
+   memcpy(*tagValue, bytes.data, GetStructMembers(tis)[0].type.runtime_size);
+
+   selected := GetMemberOfTag(tis, tagValue);
+   for GetStructMembers(tis) {
+      if (it_index == 0 || (it_index != selected && !likeLiteral)) continue;
+      member := GetMemberDefaultIdentifier(data, general, function, currentFunction, tis, it_index);
+      WriteConstantBytes(member, it.type, array_view(bytes, it.offset_in_bytes));
+   }
+
+   return MakeUnionConstant(tis, tag, bytes), bytes;
+}
+
+// see GetUnionDefaultValue. it is an error if a union that a struct literal gives no value to is different in jai than a declared one
+AssertUnionDefaultsInLiteral :: (data: *CompilationData, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, type_: *Type_Info, node: *Code_Node) {
+   type := GetDecoratedType(type_);
+   if (!HasDefaultValues(type)) return;
+
+   if (type.type == .ARRAY) {
+      AssertUnionDefaultsInLiteral(data, general, function, currentFunction, (cast(*Type_Info_Array) type).element_type, node);
+      return;
+   }
+
+   tis := cast(*Type_Info_Struct) type;
+   if (IsUnion(tis)) {
+      _, declared := GetUnionDefaultValue(data, general, function, currentFunction, tis);
+      _, literal  := GetUnionDefaultValue(data, general, function, currentFunction, tis, likeLiteral = true);
+      assert(memcmp(declared.data, literal.data, declared.count) == 0, "this struct literal doesnt give union % a value. jai writes the default values of all of its members in order there and the last one wins, it doesnt get the default value of the member its tag selects. give it a tag and a value, or declare the member of the default tag last. loc: %", tis.name, GetLocationString(node));
+   }
+
+   for GetStructMembers(tis)  if (GetStructMemberDefaultValue(tis, it_index) == null) AssertUnionDefaultsInLiteral(data, general, function, currentFunction, it.type, node);
+}
+
+// a struct literal of a tagged union. jai only allows T.{} or a tag and the value of the member it selects, and the tag has to be a constant
+GenerateUnionLiteral :: (data: *CompilationData, literal: *Code_Literal, type: *Type_Info, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header) -> SSAId, Identifier {
+   tis := cast(*Type_Info_Struct) type;
+   assert(IsTaggedUnion(tis), "union: %, loc: %", tis.name, GetLocationString(literal));
+   layout := GetUnionLayout(tis);
+   members := GetStructMembers(tis);
+   expressions := GetStructLiteralMemberExpressions(data, literal, tis);
+
+   if (literal.struct_literal_info.arguments.count == 0) {
+      AssertUnionDefaultsInLiteral(data, general, function, currentFunction, type, literal);
+      identifier := GetDefaultValueIdentifier(data, general, function, currentFunction, type);
+      return GetSSAId(data, identifier), identifier;
+   }
+
+   valueIndex := -1;
+   for expressions  if (it != null && it_index != 0) valueIndex = it_index;
+   assert(expressions[0] != null && valueIndex != -1, "loc: %", GetLocationString(literal));
+
+   tag: Identifier;
+   tagSSAId := GenerateInstructions(data, expressions[0], general, function, currentFunction, .{ spirvShouldHaveBeenType = members[0].type }, identifierOut = *tag);
+   assert(tag.type != .Invalid, "the tag is not a constant. loc: %", GetLocationString(literal));
+
+   valueType := ConvertJaiTypeIfNecessary(members[valueIndex].type, members[valueIndex].notes);
+   offset := members[valueIndex].offset_in_bytes;
+
+   if (IsStructLiteralConstant(data, literal)) {
+      value: Identifier;
+      _ := GenerateInstructions(data, expressions[valueIndex], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType }, identifierOut = *value);
+      assert(value.type != .Invalid, "loc: %", GetLocationString(literal));
+
+      bytes := NewArray(tis.runtime_size, u8);
+      WriteConstantBytes(value, valueType, array_view(bytes, offset));
+      identifier := MakeUnionConstant(tis, tag, bytes);
+      return GetSSAId(data, identifier), identifier;
+   }
+
+   valueSSAId := GenerateInstructions(data, expressions[valueIndex], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
+   if (layout.count == 0) return EmitValue(data, function, .CompositeConstruct, type, tagSSAId), .{};
+
+   units: [..] UnionUnit;
+   GetUnionUnits(data, function, valueSSAId, valueType, offset - layout.offset, layout.unit, *units);
+
+   // the bytes the value doesnt cover are zero. (jai leaves the default values of other members there, but not the same ones for a constant and a runtime value)
+   storage := NewArray(layout.count, SSAId);
+   for * storage  it.* = UnsignedConstant(data, 0, layout.unit);
+   for units      storage[it.index] = it.ssaId;
+
+   storageSSAId := EmitValue(data, function, .CompositeConstruct, layout.spirvMembers[1].type, .. storage);
+   return EmitValue(data, function, .CompositeConstruct, type, tagSSAId, storageSSAId), .{};
+}
+
 // the members of a struct that are in memory (the constants declared in a struct are members too).
-// the index of a member in the spirv struct is its index in this array.
+// the index of a member in the spirv struct is its index in this array, except for the members of a union (see GetSpirvStructMembers).
 GetStructMembers :: (tis: *Type_Info_Struct) -> [] Type_Info_Struct_Member {
    found, members := table_find(*structMembers, tis);
    if (found) return members;

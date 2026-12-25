@@ -5746,6 +5746,497 @@ TestIntrinsicsUsingRayQuery :: (v: TestOut, p: TestPrim, data: *TestRgenData) ->
 } @fragment
 
 
+//
+// unions (see UnionLayout in compiler.jai)
+//
+
+TestUnionKind :: enum u32 { Circle; Box; Color; Matrix; Nested; Nothing; }
+
+TestUnionNested :: struct {
+   a: f32x3;
+   b: u32;
+   c: [3] s32;
+}
+
+TestUnionShape :: union kind: TestUnionKind {
+   .Circle ,, radius: f32 = 1.5;
+   .Box    ,, half:   f32x2;
+   .Color  ,, bits:   u32;
+   .Matrix ,, matrix: mat3;
+   .Nested ,, nested: TestUnionNested;
+}
+
+// the storage is made of u8, the bigger scalars are put together from them
+TestUnionSmallKind :: enum u8 { A; B; C; D; E; F; G; H; }
+TestUnionSmall :: union kind: TestUnionSmallKind = .C {
+   .A ,, a: u8;
+   .B ,, b: [3] u16;
+   .C ,, c: u32 = 0x1234_5678;
+   .D ,, d: f64;
+   .E ,, e: bool;
+   .F ,, f: s8x3;
+   .G ,, g: u64;
+   .H ,, h: bool2;
+}
+
+TestUnionPointerKind :: enum u16 { Pointer; View; Address; }
+TestUnionPointer :: union kind: TestUnionPointerKind {
+   .Pointer ,, pointer: *u32;
+   .View    ,, view:    [] u32;
+   .Address ,, address: u64;
+}
+
+// the tag is s64. a union in a union, and a member reached through using
+TestUnionOuterKind :: enum { Shape; Pair; Many; }
+TestUnionPair :: struct { using shape: TestUnionShape; weight: f32 = 0.25; }
+TestUnionOuter :: union kind: TestUnionOuterKind = .Pair {
+   .Shape ,, shape: TestUnionShape;
+   .Pair  ,, pair:  TestUnionPair;
+   .Many  ,, many:  [2] TestUnionSmall;
+}
+
+// anonymous unions all have the same (empty) name
+TestUnionAnonymous :: struct {
+   before: u32 = 7;
+   using first: union kind: TestUnionKind { .Circle ,, r: f32; .Color ,, c: u32; };
+   using second: union tag: TestUnionKind { .Circle ,, x: u32; .Color ,, y: f32; };
+   union { f: f32; u: u32; bytes: u8x4; }
+   after: u32 = 9;
+}
+
+TestUnionData :: struct {
+   index:     s32;
+   one:       f32;
+   shape:     TestUnionShape;
+   shapes:    [4] TestUnionShape;
+   small:     TestUnionSmall;
+   pointer:   TestUnionPointer;
+   outer:     TestUnionOuter;
+   anonymous: TestUnionAnonymous;
+   values:    *u32;
+   out:       *u32;
+}
+
+// in a buffer the members are pointers
+TestUnionBuffer :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   out := data.out;
+   for * data.shapes {
+      if #complete it.kind == {
+         case .Circle;  out[it_index] = asuint(it.radius);
+         case .Box;     out[it_index] = asuint(it.half.x + it.half.y);
+         case .Color;   out[it_index] = it.bits;
+         case .Matrix;  out[it_index] = asuint(it.matrix[data.index].z);
+         case .Nested;  out[it_index] = xx it.nested.c[data.index];
+         case .Nothing; out[it_index] = 1000;
+      }
+   }
+
+   data.shape.kind = .Nested;
+   data.shape.nested = .{ a = .{ 1, 2, 3 }, b = 4, c = .[5, 6, 7] };
+   data.shape.nested.c[data.index] += 10;
+   data.shape.nested.a.y *= 2;
+   out[4] = asuint(data.shape.radius);
+   out[5] = asuint(data.shape.matrix[data.index].x);
+
+   data.small.kind = .G;
+   data.small.g = 0x1122_3344_5566_7788;
+   out[6] = data.small.c;
+   out[7] = data.small.b[data.index];
+   out[8] = data.small.a;
+   data.small.b[2] = 0xAABB;
+   out[9] = cast,trunc(u32) (data.small.g >> 32);
+
+   data.outer.kind = .Many;
+   data.outer.many[data.index].kind = .D;
+   data.outer.many[data.index].d = 2.5;
+   out[10] = xx (data.outer.many[1].g >> 32);
+   data.outer.many[0] = .{ kind = .F, f = .{ -1, 2, -3 } };
+   out[11] = cast,no_check(u32) cast(s32) data.outer.many[0].f.z;
+
+   pointer := *data.shape.nested;
+   pointer.b = 77;
+   out[12] = data.shape.nested.b;
+   AtomicAdd(*data.shape.nested.b, 3, .Relaxed);
+   out[13] = data.shape.nested.b;
+} @compute @1
+
+// a local variable cant be reinterpreted with a pointer in spirv
+TestUnionLocal :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   out := data.out;
+   index := data.index;
+
+   s: TestUnionShape;
+   out[0] = asuint(s.radius);
+   s.bits = 0x4049_0FDB;
+   out[1] = asuint(s.radius);
+   s.kind = .Nested;
+   s.nested.a = .{ 1, 2, 3 };
+   s.nested.c = .[4, 5, 6];
+   s.nested.b = 9;
+   s.nested.c[index] += 100;
+   s.nested.a.z = data.one;
+   for s.nested.c        out[2 + it_index] = xx it;
+   for * s.nested.c      it.* += 1;
+   out[5] = cast,trunc(u32) s.nested.c[index];
+   out[6] = asuint(s.matrix[0].z);
+   out[7] = asuint(s.matrix[index].y);
+   out[9] = s.nested.b;
+   for column: 0..2  s.matrix[column] = f32x3.{ 1, 2, 3 } * cast(f32) (column + 1);
+   s.matrix[index] = .{ 7, 8, 9 };
+   v := s.matrix * f32x3.{ 0, data.one, 0 };
+   out[8] = asuint(v.x + v.y + v.z);
+   out[10] = xx s.kind;
+
+   small: TestUnionSmall;
+   out[11] = small.c;
+   out[12] = xx small.kind;
+   small.d = 1.0 / 3.0;
+   out[13] = cast,trunc(u32) small.g;
+   out[14] = cast,trunc(u32) (small.g >> 32);
+   small.b[index] = 0xBEEF;
+   out[15] = cast,trunc(u32) small.g;
+   out[16] = cast,trunc(u32) (small.g >> 32);
+   small.e = data.one > 0;
+   out[17] = small.c;
+   small.h = .{ false, true };
+   out[18] = small.c;
+   out[19] = ifx small.h.y && !small.e then cast(u32) 1 else 0;
+   small.f = .{ -5, 6, -7 };
+   out[20] = cast,no_check(u32) cast(s32) small.f.z;
+   small.a = 0xEE;
+   out[21] = small.c & 0xFF_FFFF;
+   small.g = 0xFFEE_DDCC_BBAA_9988;
+   out[22] = small.b[index];
+   d := small.d;
+   small.d = d;
+   out[23] = cast,trunc(u32) (small.g >> 32);
+} @compute @1
+
+// between buffers and local variables, as values
+TestUnionCopy :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   out := data.out;
+   s := data.shapes[data.index];
+   s.kind = .Color;
+   out[0] = s.bits;
+   s.bits += 1;
+   data.shapes[0] = s;
+   out[1] = data.shapes[0].bits;
+   out[2] = TestUnionByValue(s);
+   out[3] = TestUnionByValue(data.shapes[2]);
+   out[4] = asuint(TestUnionReturn(data.one).half.y);
+   TestUnionThroughPointer(*s);
+   out[5] = s.bits;
+   TestUnionIncrement(*s.bits);
+   out[6] = s.bits;
+   TestUnionMacro(*s.nested.b);
+   out[7] = s.nested.b;
+
+   many: [3] TestUnionShape;
+   many[data.index] = data.shapes[1];
+   many[data.index].half.x = 5;
+   out[8] = asuint(many[1].half.x + many[1].half.y);
+   out[9] = asuint(many[0].radius + many[2].radius);
+   copies := many;
+   out[10] = copies[data.index].bits;
+
+   pair: TestUnionPair;
+   pair.shape = s;
+   pair.kind = .Box;
+   pair.half = f32x2.{ data.one, 3 };
+   out[11] = asuint(pair.half.y + pair.weight);
+   out[12] = asuint(pair.shape.radius);
+   out[13] = TestUnionPairByValue(pair, data.index);
+} @compute @1
+
+TestUnionByValue :: (s: TestUnionShape) -> u32 {
+   using spirvIntrinsics;
+   if s.kind == {
+      case .Color; return s.bits;
+      case .Box;   return asuint(s.half.x);
+   }
+   return cast(u32) s.nested.c[1];
+}
+
+TestUnionPairByValue :: (p: TestUnionPair, index: s32) -> u32 {
+   using spirvIntrinsics;
+   return p.shape.bits + asuint(p.matrix[index].x);
+}
+
+TestUnionReturn :: (x: f32) -> TestUnionShape {
+   return TestUnionShape.{ kind = .Box, half = f32x2.{ x, x * 3 } };
+}
+
+TestUnionThroughPointer :: (s: *TestUnionShape) {
+   s.bits *= 2;
+   s.kind = .Box;
+}
+
+TestUnionIncrement :: (x: *u32) { x.* += 1; }
+TestUnionMacro :: (x: *u32) #expand { x.* += 5; }
+
+// the declarations and the struct literals
+TestUnionValues :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   out := data.out;
+   x := data.one;
+
+   a: TestUnionShape = .{ .Color, 5 };
+   b := TestUnionShape.{ kind = .Box, half = .{ 1, 2 } };
+   c := TestUnionShape.{ half = f32x2.{ x, 2 }, kind = .Box };
+   d := TestUnionShape.{ .Circle, x + 1 };
+   e := TestUnionShape.{ kind = .Nested, nested = TestUnionNested.{ a = f32x3.{ x, 2, 3 }, c = .[1, 2, 3] } };
+   out[0] = a.bits + xx a.kind;
+   out[1] = asuint(b.half.y);
+   out[2] = asuint(c.half.x);
+   out[3] = asuint(d.radius);
+   out[4] = xx e.nested.c[data.index];
+   out[5] = asuint(e.nested.a.x);
+   out[6] = e.nested.b;
+
+   f := TestUnionSmall.{ .D, 1.5 };
+   g := TestUnionSmall.{ kind = .B, b = .[1, 2, 3] };
+   h := TestUnionSmall.{ .E, true };
+   i := TestUnionSmall.{ kind = .D, d = x };
+   out[7]  = cast,trunc(u32) (f.g >> 32);
+   out[8]  = g.b[data.index];
+   out[9]  = g.c;
+   out[10] = h.a;
+   out[11] = cast,trunc(u32) (i.g >> 32);
+
+   o: TestUnionOuter;
+   out[12] = asuint(o.pair.weight);
+   out[13] = asuint(o.pair.radius);
+   out[14] = xx o.kind;
+   o.many[data.index] = f;
+   out[15] = xx (o.many[data.index].g >> 32);
+   out[16] = xx o.many[data.index].kind;
+   o.shape.nested.c[2] = -1;
+   o.pair.weight = 8;
+   out[17] = xx o.kind;
+
+   n: TestUnionAnonymous;
+   n.r = x;
+   n.y = 4;
+   n.tag = .Color;
+   n.u = 0x0403_0201;
+   out[18] = n.c;
+   out[19] = n.x;
+   out[20] = n.bytes.z;
+   out[21] = asuint(n.f);
+   out[22] = n.before + n.after + xx n.tag;
+   n.bytes.w = 0xFF;
+   out[23] = n.u;
+   data.anonymous = n;
+   out[24] = data.anonymous.x + data.anonymous.bytes.y;
+} @compute @1
+
+TestUnionPointers :: (data: *TestUnionData) {
+   out := data.out;
+   local := data.pointer;
+   out[0] = local.view[data.index];
+   out[1] = xx local.view.count;
+   for local.view      out[2] += it;
+   for * local.view    it.* += 1;
+   out[3] = data.pointer.view[2];
+   out[4] = data.pointer.view.data[0];
+
+   local.kind = .Pointer;
+   local.pointer = data.values;
+   out[5] = local.pointer.*;
+   out[6] = local.pointer[data.index];
+   local.pointer += 1;
+   out[7] = local.pointer.*;
+   local.address += 4;
+   out[8] = local.pointer.*;
+   local.pointer.* = 99;
+   out[9] = data.values[2];
+
+   data.pointer.kind = .Pointer;
+   data.pointer.pointer = *data.values[1];
+   data.pointer.pointer[2] = 55;
+   out[10] = data.values[3];
+   n := TestUnionPointer.{ .Pointer, data.values };
+   out[11] = n.pointer[data.index];
+} @compute @1
+
+TestUnionShared :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   shared: TestUnionShape; @workgroup
+   shared.kind = .Nested;
+   shared.nested.c[data.index] = 5;
+   shared.nested.a = f32x3.{ data.one, 1, 2 };
+   s := shared;
+   data.out[0] = cast,trunc(u32) s.nested.c[data.index];
+   data.out[1] = asuint(shared.half.x);
+   data.out[2] = xx shared.kind;
+   using shared;
+   nested.b = 3;
+   data.out[3] = shared.nested.b;
+} @compute @1
+
+// different structs that have the same name
+TestSameNameFloat :: (x: f32) -> f32 { Local :: struct { value: f32; } l: Local; l.value = x; return l.value; }
+TestSameNameInteger :: (x: s32) -> s32 { Local :: struct { value: s32; } l: Local; l.value = x; return l.value; }
+TestSameNameStructs :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   data.out[0] = asuint(TestSameNameFloat(data.one)) + asuint(TestSameNameInteger(data.index));
+} @compute @1
+
+// the payload is not in buffer memory either
+TestUnionPayload :: struct { shape: TestUnionShape; depth: s32; }
+
+TestUnionRgen :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   payload: TestUnionPayload; @payload
+   payload.shape.kind = .Box;
+   payload.shape.half = .{ 1, 2 };
+   TraceRay(0x1234_5678_9ABC, .Opaque, 0xFF, 0, 0, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *payload);
+   if (payload.shape.kind == .Color)  data.out[0] = payload.shape.bits;
+} @rgen
+
+TestUnionRchit :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   payload: TestUnionPayload; @payloadin
+   if (payload.shape.kind == .Box)  payload.shape = .{ .Color, 5 };
+   payload.shape.bits += asuint(payload.shape.radius);
+} @rchit
+
+//
+// pointers to matrices. the stride of the columns has to be given to them (see GetPointerWithMatrixLayout in compiler.jai)
+//
+
+TestMatrixUnion :: union kind: enum u32 { Matrices; Number; } {
+   .Matrices ,, matrices: [2] mat3;
+   .Number   ,, number:   u32;
+}
+
+TestMatrixPointersData :: struct {
+   index:    s32;
+   one:      s32;
+   matrix:   *mat3;           // 2 of them
+   view:     [] mat3;
+   arrays:   *[2] mat3;       // 2 of them
+   grid:     *[2][3] mat3;
+   small:    *mat2;
+   big:      *mat4;
+   rows3:    *f32x3x4;
+   numbers:  *f32;
+   saved:    *mat3;
+   savedArray: *[2] mat3;
+   inside:   mat3;
+   matrixUnion: TestMatrixUnion;
+   out:      *f32x3;
+}
+
+TestMatrixSum :: (m: mat3) -> f32x3 { return m[0] + m[1] * 10.0 + m[2] * 100.0; }
+TestMatrixSumOfPointer :: (m: *mat3) -> f32x3 { return m[0][0] + m.*[1] * 10.0 + m.*[2] * 100.0; }
+TestMatrixSecond :: (m: *mat3) -> *mat3 { return m + 1; }
+TestMatrixSumMacro :: (m: *mat3) -> f32x3 #expand { return TestMatrixSum(m.*); }
+
+TestMatrixPointerReads :: (data: *TestMatrixPointersData) {
+   using spirvIntrinsics;
+   i := data.index;
+   out := data.out;
+
+   out[0] = TestMatrixSum(data.matrix.*);
+   out[1] = TestMatrixSum(data.matrix[i]);
+   out[2] = TestMatrixSum((data.matrix + data.one).*);
+   out[3] = data.matrix[i][2];
+   out[4] = data.matrix.*[data.one];
+   out[5].x = data.matrix[i][data.one].z;
+   out[5].y = data.matrix.*[2].y;
+   out[6] = TestMatrixSum(data.view[i]);
+   out[7] = data.view[data.one][i + 1];
+   for data.view   out[8] += TestMatrixSum(it) * cast(f32) (it_index + 1);
+   for * data.view out[9] += TestMatrixSum(it.*) * cast(f32) (it_index + 1);
+
+   array := data.arrays.*;
+   out[10] = TestMatrixSum(array[i]);
+   out[11] = TestMatrixSum(data.arrays.*[data.one]);
+   out[12] = TestMatrixSum(data.arrays[data.one][i]);
+   out[13] = data.arrays[data.one][data.one][2];
+   for data.arrays.* out[14] += TestMatrixSum(it) * cast(f32) (it_index + 1);
+   out[15] = TestMatrixSum(data.grid.*[data.one][2]);
+   out[16] = data.grid.*[data.one][i][data.one];
+
+   m2 := data.small.*;
+   out[17].x = m2[0].x + m2[1].x * 10.0;
+   out[17].y = data.small[data.one][1].y;
+   m4 := data.big.*;
+   out[18].x = m4[0].x + m4[1].y * 10.0 + m4[2].z * 100.0 + m4[3].w * 1000.0;
+   out[18].y = data.big[data.one][3].w;
+   m34 := data.rows3.*;
+   out[19] = m34[0] + m34[1] * 10.0 + m34[2] * 100.0 + m34[3] * 1000.0;
+
+   // from a cast, a choice, a local variable, a procedure, a macro
+   out[20] = TestMatrixSum((cast(*mat3) data.numbers).*);
+   chosen := data.view.data;
+   if (data.index > 0) chosen = data.matrix;
+   out[21] = TestMatrixSum(chosen.*);
+   chosen += 1;
+   out[22] = chosen.*[2];
+   out[23] = TestMatrixSumOfPointer(data.matrix + i);
+   out[24] = TestMatrixSum(TestMatrixSecond(data.matrix).*);
+   out[25] = TestMatrixSumMacro(data.matrix + i);
+   out[26] = TestMatrixSumOfPointer(*data.inside);
+
+   // the address of a member, stored and loaded back
+   data.saved = *data.inside;
+   out[27] = TestMatrixSum(data.saved.*);
+   data.saved = *data.matrixUnion.matrices[data.one];
+   out[28] = TestMatrixSum(data.saved.*);
+   data.savedArray = *data.matrixUnion.matrices;
+   out[29] = TestMatrixSum(data.savedArray.*[i]);
+   column := *data.matrix[data.one][2];
+   out[30] = column.*;
+   out[31] = TestMatrixSum(data.matrixUnion.matrices[i]);
+} @compute @1
+
+TestMatrixPointerWrites :: (data: *TestMatrixPointersData) {
+   using spirvIntrinsics;
+   i := data.index;
+
+   m := data.view[data.one];
+   (data.matrix + i).* = m;
+   data.view[i][data.one] = .{ 1, 2, 3 };
+   data.view[data.one][2].y += 5.0;
+   (data.matrix + 1 - i).*[2] *= 2.0;
+   array: [2] mat3;
+   array[0] = m;
+   array[1] = data.inside;
+   (data.arrays + data.one).* = array;
+   data.arrays.*[i] = m;
+   data.grid.*[data.one][i] = m;
+   data.grid.*[i][2][data.one] = .{ 4, 5, 6 };
+   for * data.grid.*[i] { it.*[0].x = cast(f32) it_index; }
+   for * data.view { it.*[2].z = cast(f32) (it_index + 20); }
+
+   small := data.small.*;
+   (data.small + data.one).* = small;
+   big := data.big.*;
+   (data.big + data.one).* = big;
+   data.big.*[3].w = 77.0;
+   rows3 := data.rows3.*;
+   (data.rows3 + data.one).* = rows3;
+
+   data.saved = *data.inside;
+   data.saved.* = m;
+   data.saved = *data.matrixUnion.matrices[i];
+   data.saved.*[1] = .{ 7, 8, 9 };
+} @compute @1
+
+// the data of the shader is a matrix itself
+TestMatrixPointerData :: (data: *mat3) {
+   using spirvIntrinsics;
+   m := data.*;
+   (data + 1).* = m;
+   data.*[2] = m[1] + m[2] * 10.0;
+} @compute @1
+
+
 // Unsupported.
 // Each entry point below is valid Jai that the backend rejects on purpose, with an error message that explains why.
 // They either need information the jai compiler doesnt give to the metaprogram, or something spirv doesnt allow.
@@ -5856,6 +6347,45 @@ UnsupportedVectorCast :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    using spirvIntrinsics;
    data.v2 = cast,force(f32x2) s32x2.{ data.i, 1 };
 } @mesh @1_1_1 @1_1 @triangles
+
+// the members of a union would need different locations and interpolation
+UnsupportedUnionOut :: struct { shape: TestUnionShape; }
+UnsupportedUnionStageOutput :: (o: [] UnsupportedUnionOut, p: [] TestPrim, data: *TestData) {
+   using spirvIntrinsics;
+   o[0].shape.radius = 1;
+} @mesh @1_1_1 @1_1 @triangles
+
+// a member of a union that is not in buffer memory is not a pointer in spirv
+UnsupportedUnionMemberAtomic :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   shared: TestUnionShape; @workgroup
+   AtomicAdd(*shared.bits, 1, .Relaxed);
+} @compute @1
+
+// jai writes the default values of all the members of the union in order in a struct literal, so it gets the one of the last member and not the one its tag selects
+UnsupportedUnionDefault :: union kind: TestUnionKind { .Circle ,, radius: f32 = 1; .Color ,, bits: u32 = 5; }
+UnsupportedUnionDefaultInLiteral :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   x := UnsupportedUnionDefault.{};
+   data.out[0] = x.bits;
+} @compute @1
+
+// without a tag it isnt defined which default value the union gets
+UnsupportedUntaggedUnion :: union { a: u32 = 5; b: f32; }
+UnsupportedUntaggedUnionDefault :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   x: UnsupportedUntaggedUnion;
+   data.out[0] = x.a;
+} @compute @1
+
+// the members of a spirv struct cant overlap. use a union
+UnsupportedOverlayStruct :: struct { a: u32; #overlay (a) b: f32; }
+UnsupportedOverlay :: (data: *TestUnionData) {
+   using spirvIntrinsics;
+   x: UnsupportedOverlayStruct;
+   x.b = 1;
+   data.out[0] = x.a;
+} @compute @1
 
 UnsupportedAddOne :: (x: *s32) { x.* += 1; }
 
