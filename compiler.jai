@@ -1832,8 +1832,8 @@ CompilationData :: struct {
    meshVertexOutVariableIdentifier:          Identifier;
    meshPrimitiveOutVariableIdentifier:       Identifier;
    writtenIdentifiers:                       Table(Identifier, IdentifierWriteStatus, IdentifierHash, IdentifierCompare);
-   forwardDeclaredPointers:                  [..] Identifier; // pointer types that got an OpTypeForwardPointer.
-   pendingPointers:                          [..] Identifier; // forward declared pointer types whose OpTypePointer is written once their pointee is written.
+   pendingPointers:                          [..] Identifier; // forward declared pointer types whose OpTypePointer is written once their pointee is written. see DeclareRecursivePointers
+   recursivePointersVisited:                 VisitedTypes;    // see DeclareRecursivePointers
    shaderDataPointerVariableIdentifier:      Identifier;
    codeNodeTypes:                            Table(*Code_Node, *Type_Info);
    forLoopNodes:                             Table(*Code_For, ForLoopNodes); // nodes created by the backend for for loops. see GetForLoopNodes
@@ -6207,36 +6207,87 @@ WriteUntypedUniformConstantVariable :: (data: *CompilationData, b: *BuilderType,
    );
 }
 
+//
+// a type has to be written before the types that use it, which is not possible for a struct that (indirectly) points to itself:
+//    Node :: struct { next: *Node; links: *[2] *Node; children: [] Node; }
+// spirv solves this with OpTypeForwardPointer: the pointer can be used before its OpTypePointer. it is only allowed for a pointer to a struct,
+// so *Node is the one that has to be forward declared, no matter which one of these types is written first (*[2] *Node cant be).
+//
+// before a type is written, the pointers to all the recursive structs that can be reached from it are forward declared and then the structs are written.
+// their OpTypePointers are written as soon as the structs are (see pendingPointers).
+//
+DeclareRecursivePointers :: (data: *CompilationData, b: *BuilderType, type: *Type_Info) {
+   pointers: [..] *TypeInfoPointer;
+   defer array_free(pointers);
+   CollectStructPointers(type, *pointers, *data.recursivePointersVisited);
+
+   structs: [..] *Type_Info;
+   defer array_free(structs);
+   for pointers {
+      identifier: Identifier = .{ type = ._Type, _type = it };
+      if (table_contains(*data.writtenIdentifiers, identifier) || !IsRecursiveStruct(it.pointerTo)) continue;
+
+      WriteSingleInstruction(b, .TypeForwardPointer, GetSSAId(data, identifier), it.storageClass);
+      table_add(*data.writtenIdentifiers, identifier, .Written);
+      array_add(*data.pendingPointers, identifier);
+      array_add(*structs, it.pointerTo);
+   }
+
+   for structs  WriteTypeOrVariableOrConstant(data, b, .{ type = ._Type, _type = it });
+}
+
+IsRecursiveStruct :: (type: *Type_Info) -> bool {
+   pointers: [..] *TypeInfoPointer;
+   defer array_free(pointers);
+   visited: VisitedTypes;
+   defer deinit(*visited);
+   CollectStructPointers(type, *pointers, *visited);
+
+   for pointers  if (CompareType(it.pointerTo, type)) return true;
+   return false;
+}
+
+// the buffer pointers to structs that can be reached from the type, also through other pointers
+CollectStructPointers :: (type: *Type_Info, pointers: *[..] *TypeInfoPointer, visited: *VisitedTypes) {
+   if (table_contains(visited, type)) return;
+   table_add(visited, type, true);
+
+   if type.type == {
+      case .STRUCT;
+         if (IsNumericVector(type)) return;
+         for GetSpirvStructMembers(cast(*Type_Info_Struct) type)  CollectStructPointers(ConvertJaiTypeIfNecessary(it.type, it.notes), pointers, visited);
+      case TYPE_INFO_DECORATIONLESS_COPY_OF_STRUCT_TAG;
+         CollectStructPointers((cast(*TypeInfoDecorationlessCopyOfStruct) type).copyOf, pointers, visited);
+      case .ARRAY;
+         tia := cast(*Type_Info_Array) type;
+         elementType := tia.element_type;
+         if (tia.array_type == .VIEW)  elementType = GetPointerType(elementType, .PhysicalStorageBuffer); // the data of the view
+         CollectStructPointers(elementType, pointers, visited);
+      case .VARIANT;
+         CollectStructPointers(UnwindVariantsAllTheWay(type), pointers, visited);
+      case TYPE_INFO_RUNTIME_ARRAY_TAG;
+         CollectStructPointers((cast(*TypeInfoRuntimeArray) type).elementType, pointers, visited);
+      case TYPE_INFO_POINTER_TAG;
+         tip := cast(*TypeInfoPointer) type;
+         if (tip.storageClass == .PhysicalStorageBuffer && tip.pointerTo.type == .STRUCT)  array_add(pointers, tip);
+         CollectStructPointers(tip.pointerTo, pointers, visited);
+   }
+}
+
 WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, identifier: Identifier) {
    currentStatus := table_find_pointer(*data.writtenIdentifiers, identifier);
    if (currentStatus != null) {
       if (false) {
       } else if (currentStatus.* == .BeingProcessed) {
-         // a pointer type that is waiting for its pointee to be written, and the pointee (indirectly) uses the pointer. for example:
-         //    Node :: struct { next: *Node; }
-         // when *Node is written first. it is forward declared here, the OpTypePointer is written by the outer call once Node is done.
-         isPointer := identifier.type == ._Type && identifier._type.type == TYPE_INFO_POINTER_TAG;
-         if (isPointer) {
-            for data.forwardDeclaredPointers  if (IdentifierCompare(it, identifier)) return;
-
-            tip := cast(*TypeInfoPointer) identifier._type;
-            assert(tip.storageClass == .PhysicalStorageBuffer, "only PhysicalStorageBuffer pointers can be forward declared. storageClass: %", tip.storageClass);
-
-            WriteSingleInstruction(
-               b,
-               .TypeForwardPointer,
-               GetSSAId(data, identifier),
-               tip.storageClass
-            );
-
-            array_add(*data.forwardDeclaredPointers, identifier);
-            return;
-         }
-
          assert(false, "identifier: %. recursion detected. a type depends on itself.", identifier);
       } else if (currentStatus.* == .Written) {
          return;
       }
+   }
+
+   if (identifier.type == ._Type) {
+      DeclareRecursivePointers(data, b, identifier._type);
+      if (table_contains(*data.writtenIdentifiers, identifier)) return; // a recursive struct uses this type, so it is written now
    }
 
    status, newlyAdded := find_or_add(*data.writtenIdentifiers, identifier);
@@ -6608,25 +6659,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             } else {
                pointerToIdentifier: Identifier = .{ type = ._Type, _type = tip.pointerTo };
 
-               // a struct that (indirectly) points to itself. for example:
-               //    Node :: struct { next: *Node; }
-               // the struct is still being written so the pointer is forward declared and its OpTypePointer is written once the struct is done.
-               pointerToStatus := table_find_pointer(*data.writtenIdentifiers, pointerToIdentifier);
-               if (pointerToStatus != null && pointerToStatus.* == .BeingProcessed) {
-                  assert(tip.storageClass == .PhysicalStorageBuffer, "only PhysicalStorageBuffer pointers can be forward declared. storageClass: %", tip.storageClass);
-
-                  WriteSingleInstruction(
-                     b,
-                     .TypeForwardPointer,
-                     GetSSAId(data, identifier),
-                     tip.storageClass
-                  );
-
-                  array_add(*data.forwardDeclaredPointers, identifier);
-                  array_add(*data.pendingPointers, identifier);
-                  return;
-               }
-
                WriteTypeOrVariableOrConstant(data, b, pointerToIdentifier);
 
                WriteSingleInstruction(
@@ -6739,9 +6771,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
 
                   elementType := tia.element_type;
                   assert(tia.element_type.type != .POINTER, "tia.element_type.type: %. known limitation: cant use pointers inside array. i think i need to just idk update DetermineCodeNodeTypes().", tia.element_type.type);
-                  elementTypeIdentifier: Identifier = .{ type = ._Type, _type = elementType };
-                  WriteTypeOrVariableOrConstant(data, b, elementTypeIdentifier);
-
                   countMemberTypeIdentifier: Identifier = .{ type = ._Type, _type = type_info(int) };
 
                   // hardcoding PhysicalStorageBuffer just like that because im a good programmer
@@ -6827,11 +6856,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             type := identifier.variable.declaration.type;
             assert(type.type == .POINTER);
 
-            tip := cast(*Type_Info_Pointer) type;
-
-            variableType := New(TypeInfoPointer);
-            variableType.pointerTo = tip.pointer_to;
-            variableType.storageClass = .PhysicalStorageBuffer;
+            variableType := ConvertJaiTypeIfNecessary(type, string.[]);
 
             variableTypeIdentifier: Identifier = .{ type = ._Type, _type = variableType };
             WriteTypeOrVariableOrConstant(data, b, variableTypeIdentifier);
@@ -7313,7 +7338,7 @@ ConvertJaiTypeIfNecessary :: (type: *Type_Info, notes: [] string) -> *Type_Info 
       newPointers[it].storageClass = storageClass;
 
       if (it == indirectionLevel - 1) {
-         newPointers[indirectionLevel - 1].pointerTo = tip.pointer_to;
+         newPointers[indirectionLevel - 1].pointerTo = ConvertJaiTypeIfNecessary(tip.pointer_to, string.[]); // it can be an array of pointers
       } else {
          newPointers[it].pointerTo = *newPointers[it + 1];
       }
@@ -11630,7 +11655,7 @@ DetermineCastType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
 
          current.pointerTo = *next;
       }
-      newPointers[newPointers.count - 1].pointerTo = GetBaseType(cc.type);
+      newPointers[newPointers.count - 1].pointerTo = ConvertJaiTypeIfNecessary(GetBaseType(cc.type), string.[]);
 
       // storage classes
       storageClasses := FlattenStorageClasses(castFrom);

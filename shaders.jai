@@ -6336,6 +6336,144 @@ TestIfxPointers :: (data: *TestIfxPointersData) {
 } @compute @1
 
 
+//
+// pointers to arrays of pointers
+//
+
+TestPointerToArrayNode :: struct {
+   value: f32;
+   links: *[2] *TestPointerToArrayNode;
+}
+
+TestPointerToArrayUnion :: union kind: enum u32 { Pointers; Number; } {
+   .Pointers ,, pointers: *[2] *f32;
+   .Number   ,, number:   u32;
+}
+
+TestPointerToArrayData :: struct {
+   index:    s32;
+   one:      s32;
+   pointers: *[2] *f32;       // 2 of them
+   nested:   *[2][2] *f32;
+   indirect: **[2] *f32;
+   views:    *[2] [] f32;
+   view:     [] [2] *f32;     // 2 of them
+   matrices: *[2] *mat3;
+   node:     *TestPointerToArrayNode;
+   address:  *u64;            // the same memory as pointers
+   inside:   [2] *f32;
+   array:    [2] *[2] *f32;
+   saved:    *[2] *f32;
+   u:        TestPointerToArrayUnion;
+   out:      *f32;
+}
+
+TestPointerToArrayRead  :: (p: *[2] *f32, i: s32) -> f32 { return p.*[i].*; }
+TestPointerToArrayMacro :: (p: *[2] *f32, i: s32) -> f32 #expand { return p.*[i][1]; }
+TestPointerToArraySecond :: (p: *[2] *f32) -> *[2] *f32 { return p + 1; }
+
+TestPointersToArraysOfPointers :: (data: *TestPointerToArrayData) {
+   using spirvIntrinsics;
+   i := data.index;
+   out := data.out;
+
+   out[0] = data.pointers.*[1].*;
+   out[1] = data.pointers.*[i].*;
+   out[2] = data.pointers.*[i][1];
+   out[3] = (data.pointers + 1).*[i].*;
+   p := data.pointers.*[i];
+   out[4] = p.*;
+   out[5] = data.nested.*[data.one][i].*;
+   out[6] = data.indirect.*.*[i].*;
+   out[7] = data.views.*[i][data.one] + cast(f32) data.views.*[1].count;
+   out[8] = data.view[data.one][i].*;
+   m := data.matrices.*[i].*;
+   out[9] = m[0].x + m[1].y * 10.0 + m[2].z * 100.0;
+   out[10] = data.matrices.*[1].*[2].x;
+   out[11] = data.node.links.*[i].value;
+   out[12] = data.node.links.*[0].links.*[i].value;
+   out[13] = (cast(*[2] *f32) data.address).*[i].*;
+   out[14] = data.array[data.one].*[i].*;
+
+   array := data.pointers.*;
+   out[15] = array[i].*;
+   for data.pointers.*        out[16] += it.*;
+   for data.view              out[17] += it[0].* + it[1].*;
+   for * data.view            out[18] += it.*[i].*;
+   out[19] = TestPointerToArrayRead(data.pointers, i);
+   out[20] = TestPointerToArrayMacro(data.pointers, i);
+   out[21] = TestPointerToArraySecond(data.pointers).*[i].*;
+   out[22] = (ifx i == 0 then data.pointers else data.pointers + 1).*[1].*;
+   data.saved = *data.inside;
+   out[23] = data.saved.*[i].*;
+   out[24] = data.u.pointers.*[i].*;
+   out[25] = ifx data.pointers.*[i] == data.pointers.*[0] then 1.0 else 2.0;
+
+   // writes, to what the pointers point to and to the pointers
+   data.pointers.*[i].* = 60.0;
+   data.pointers.*[i][1] += 3.0;
+   data.node.links.*[i].value = 61.0;
+   data.inside = data.pointers.*;
+   data.nested.*[0] = data.inside;
+   data.saved.*[i] = data.pointers.*[0] + 1;
+   data.view[i][0] = data.pointers.*[1];
+   data.pointers.*[1 - i] = *data.node.value;
+   data.saved = data.indirect.*;
+} @compute @1
+
+// the data of the shader is an array of pointers
+TestPointerToArrayAsData :: (data: *[2] *f32) {
+   using spirvIntrinsics;
+   data.*[1].* = data.*[0].* + data.*[0][1];
+} @compute @1
+
+// every way a struct can point to itself, whichever of these types is written first (see DeclareRecursivePointers in compiler.jai)
+TestRecursiveOwner :: struct {
+   owner:  *TestRecursiveNode;
+   others: *[2] *TestRecursiveOther;
+   weight: f32;
+   count:  s32;
+}
+
+TestRecursiveNode :: struct {
+   value:    f32;
+   inside:   TestRecursiveOwner;
+   indirect: **TestRecursiveNode;
+   children: [] TestRecursiveNode;
+   links:    [] *TestRecursiveNode;
+   pair:     *[2] *TestRecursiveNode;
+}
+
+TestRecursiveOther :: struct {
+   inside: TestRecursiveOwner;
+   nodes:  [] [2] *TestRecursiveNode;
+}
+
+TestRecursiveData :: struct {
+   owner: *TestRecursiveOwner;
+   index: s32;
+   out:   *f32;
+}
+
+TestRecursiveTypes :: (data: *TestRecursiveData) {
+   using spirvIntrinsics;
+   i := data.index;
+   node := data.owner.owner;
+   data.out[0] = node.value;
+   data.out[1] = node.inside.weight + node.inside.owner.value;
+   data.out[2] = node.indirect.*.value;
+   data.out[3] = node.children[i].value;
+   data.out[4] = node.links[i].value;
+   data.out[5] = node.pair.*[i].inside.weight;
+   data.out[6] = data.owner.others.*[i].inside.weight;
+   data.out[7] = data.owner.others.*[0].nodes[i][1].value;
+   local := data.owner.*;
+   data.out[8] = local.weight + local.owner.value;
+   local.weight = 70.0;
+   node.pair.*[i].inside = local;
+} @compute @1
+
+
 // Unsupported.
 // Each entry point below is valid Jai that the backend rejects on purpose, with an error message that explains why.
 // They either need information the jai compiler doesnt give to the metaprogram, or something spirv doesnt allow.
