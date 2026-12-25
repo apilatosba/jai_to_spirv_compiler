@@ -10520,7 +10520,7 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
    if (bothPointer) {
       fromStorageClass := (cast(*TypeInfoPointer) castFrom).storageClass;
       toStorageClass := (cast(*TypeInfoPointer) castTo).storageClass;
-      assert(fromStorageClass == toStorageClass, "a pointer to % memory cant be a pointer to % memory (for example a pointer to a local variable cant be passed to a procedure or stored). loc: %", fromStorageClass, toStorageClass, GetLocationString(node));
+      assert(fromStorageClass == toStorageClass, "a pointer to % memory cant be a pointer to % memory (for example a pointer to a local variable cant be passed to a procedure, stored or chosen with ifx). loc: %", fromStorageClass, toStorageClass, GetLocationString(node));
 
       resultSSAId := GetNextSSAId(data);
       WriteSingleInstructionIfReachable(
@@ -11691,8 +11691,10 @@ DetermineIfType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
       DetermineCodeNodeTypes(data, ci.then_block);
       DetermineCodeNodeTypes(data, ci.else_block);
 
-      TableAdd(*data.codeNodeTypes, node, ci.type);
-      return ci.type;
+      // a pointer is a buffer pointer, a pointer to other memory cant be chosen at runtime in spirv (the branches are converted to this type, see GenerateIf and DoCast)
+      type := ConvertJaiTypeIfNecessary(ci.type, string.[]);
+      TableAdd(*data.codeNodeTypes, node, type);
+      return type;
    }
 
    if (ci.condition != null) {

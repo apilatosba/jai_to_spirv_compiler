@@ -6237,6 +6237,105 @@ TestMatrixPointerData :: (data: *mat3) {
 } @compute @1
 
 
+//
+// ifx between pointers
+//
+
+TestIfxNode :: struct {
+   value:   f32;
+   next:    *TestIfxNode;
+   matrix:  mat3;
+}
+
+TestIfxPointersData :: struct {
+   index:    s32;
+   a:        *f32;            // 4 of them
+   b:        *f32;            // 4 of them
+   nodeA:    *TestIfxNode;
+   nodeB:    *TestIfxNode;
+   matrices: *mat3;           // 2 of them
+   arrayA:   *[3] f32;
+   arrayB:   *[3] f32;
+   viewA:    [] f32;
+   viewB:    [] f32;
+   pointers: [2] *f32;
+   indirect: **f32;
+   counter:  *u32;            // 2 of them
+   saved:    *f32;
+   out:      *f32;
+}
+
+TestIfxChoose :: (condition: bool, a: *f32, b: *f32) -> *f32 { return ifx condition then a else b; }
+TestIfxRead :: (p: *f32) -> f32 { return p[1]; }
+TestIfxReadMacro :: (p: *f32) -> f32 #expand { return p[2]; }
+
+TestIfxPointers :: (data: *TestIfxPointersData) {
+   using spirvIntrinsics;
+   first := data.index == 0;
+   out := data.out;
+
+   chosen := ifx first then data.a else data.b;
+   out[0] = chosen.*;
+   out[1] = chosen[1];
+   out[2] = (ifx first then data.a else data.b).*;
+   out[3] = (ifx first then data.a else data.b)[2];
+   out[4] = ((ifx first then data.a else data.b) + 3).*;
+   out[5] = (ifx first then data.a + 1 else *data.b[2]).*;
+
+   // to a struct, a matrix, an array
+   node := ifx first then data.nodeA else data.nodeB;
+   out[6] = node.value;
+   out[7] = (ifx first then data.nodeB else data.nodeA).value;
+   out[8] = (ifx first then data.nodeA else data.nodeB).next.value;
+   out[9] = node.matrix[2].y;
+   out[10] = (ifx first then data.nodeA.next else *data.nodeA.next.*).matrix[1].z;
+   matrix := ifx first then data.matrices else data.matrices + 1;
+   m := matrix.*;
+   out[11] = m[0].x + m[1].y * 10.0 + m[2].z * 100.0;
+   out[12] = matrix.*[2].x;
+   out[13] = (ifx first then *data.nodeA.matrix else data.matrices).*[1].y;
+   out[14] = (ifx first then data.arrayA else data.arrayB).*[2];
+   for (ifx first then data.arrayA else data.arrayB).*  out[15] += it;
+
+   // null, a pointer as the condition, one in the other
+   maybe := ifx first then data.a else null;
+   out[16] = ifx maybe then 1.0 else 2.0;
+   // only the chosen branch is evaluated, the other one would read null
+   out[17] = ifx maybe != null then maybe.* else -1.0;
+   out[18] = (ifx data.nodeB.next then data.nodeB.next else data.nodeB).value;
+   out[19] = (ifx first then data.a else ifx data.index == 1 then data.b else null).*;
+
+   // a procedure, a macro, a cast, a pointer to a pointer, an array of pointers
+   out[20] = TestIfxChoose(first, data.a, data.b).*;
+   out[21] = TestIfxRead(ifx first then data.b else data.a);
+   out[22] = TestIfxReadMacro(ifx first then data.b else data.a);
+   out[23] = cast(f32) (cast(*u32) (ifx first then data.a else data.b)).*;
+   indirect := ifx first then data.indirect else *data.a;
+   out[24] = indirect.*.*;
+   out[25] = (ifx first then data.pointers[0] else data.pointers[1]).*;
+   out[26] = (ifx first then data.pointers else data.pointers)[data.index].*;
+
+   // array views
+   view := ifx first then data.viewA else data.viewB;
+   out[27] = view[1] + cast(f32) view.count;
+   for ifx first then data.viewB else data.viewA  out[28] += it;
+
+   // writes
+   (ifx first then data.a else data.b).* = 50.0;
+   (ifx first then data.a else data.b)[1] += 7.0;
+   (ifx first then data.nodeA else data.nodeB).matrix[1].x = 51.0;
+   (ifx first then data.matrices + 1 else data.matrices).*[2] = f32x3.{ 52, 53, 54 };
+   chosen += 2;
+   chosen.* = 55.0;
+   data.saved = ifx first then *data.b[3] else data.a + 3;
+   data.saved.* *= 2.0;
+   out[29] = cast(f32) AtomicAdd(ifx first then data.counter else data.counter + 1, 5);
+
+   nothing := ifx first then data.nodeA else data.nodeA.next.next;
+   out[30] = ifx nothing then nothing.value else -2.0;
+} @compute @1
+
+
 // Unsupported.
 // Each entry point below is valid Jai that the backend rejects on purpose, with an error message that explains why.
 // They either need information the jai compiler doesnt give to the metaprogram, or something spirv doesnt allow.
@@ -6418,6 +6517,15 @@ UnsupportedPointerToLocal :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    px.* = 2;
    data.f = px.*;
 } @mesh @1_1_1 @1_1 @triangles
+
+// a pointer to a local (workgroup...) variable cant be chosen at runtime, choose the value instead
+UnsupportedIfxPointerToLocalMacro :: (a: *f32, b: *f32, condition: bool) -> f32 #expand { return (ifx condition then a else b).*; }
+UnsupportedIfxPointerToLocal :: (data: *TestIfxPointersData) {
+   using spirvIntrinsics;
+   x: f32 = 1;
+   y: f32 = 2;
+   data.out.* = UnsupportedIfxPointerToLocalMacro(*x, *y, data.index > 0);
+} @compute @1
 
 
 // the task payload is read only in mesh shaders
