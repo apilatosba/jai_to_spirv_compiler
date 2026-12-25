@@ -250,11 +250,34 @@ CompileEntryPoint :: (header: *Code_Procedure_Header, type: ShaderType, workgrou
    for header.arguments  table_remove(*userFunctionArguments, it);
    CreateFunctionDependencyEntryIfNotExists(*functionDependencyTable, header);
 
-   spirv, untypechecked := CompileToSpirv(header, type, workgroupSize, maxVertices, maxPrimitives, topology);
+   // an assert that fails tells where in the shader it is
+   compilingEntryPoint = header;
+   compilingNode = null;
+   previousAssertionFailed = context.assertion_failed;
+   compilerContext := context;
+   compilerContext.assertion_failed = ReportFailedAssertion;
+
+   spirv: [] u8;
+   untypechecked: *Code_Procedure_Header;
+   push_context compilerContext {
+      spirv, untypechecked = CompileToSpirv(header, type, workgroupSize, maxVertices, maxPrimitives, topology);
+   }
    return spirv, untypechecked;
 }
 
 #scope_module
+
+compilingEntryPoint:     *Code_Procedure_Header;
+compilingNode:           *Code_Node; // the innermost node that is being typed or generated
+previousAssertionFailed: type_of(context.assertion_failed);
+
+ReportFailedAssertion :: (loc: Source_Code_Location, message: string) -> bool {
+   // most messages have the location already
+   if (contains(message, "loc: "))  return previousAssertionFailed(loc, message);
+
+   if (compilingNode == null)  return previousAssertionFailed(loc, tprint("% (while compiling the shader %)", message, compilingEntryPoint.name));
+   return previousAssertionFailed(loc, tprint("% (while compiling the shader %, kind: %, loc: %)", message, compilingEntryPoint.name, compilingNode.kind, GetLocationString(compilingNode)));
+}
 
 GetResourceFunction :: (name: string) -> *ResourceFunction {
    for * RESOURCE_FUNCTIONS  if (it.name == name) return it;
@@ -1848,7 +1871,8 @@ CompilationData :: struct {
    multipleReturnValues:                     Table(*Code_Procedure_Call, SSAId); // the struct returned by a call of a procedure with more than one return value
    proceduresBeingTyped:                     [..] *Code_Procedure_Header; // see the .PROCEDURE_HEADER case of DetermineCodeNodeTypes
    untypecheckedProcedure:                   *Code_Procedure_Header; // the first procedure the shader calls whose body jai hasnt typechecked, see DetermineProcedureHeaderType
-   usingStack:                               [..] *Code_Node;  // the expressions of the using statements in scope while typing, the innermost last. see GetUsingAccess
+   usingVariables:                           Table(*Code_Using, [..] *Code_Declaration); // see EvaluateUsingBaseOnce
+   usingStack:                               [..] UsingInScope; // the using statements in scope while typing, the innermost last. see GetUsingAccess
    usingAccesses:                            Table(*Code_Ident, *Code_Binary_Operator); // an identifier that is a member reached through using is generated as this access (base.member)
    pointerIterators:                         Table(*Code_Declaration, *Code_For); // the it of a for * loop. it is the address of the element, see the .FOR case of DetermineCodeNodeTypes
    pointerValues:                            Table(*Code_Declaration, PointerValue); // variables that are a pointer that is not stored anywhere, see PointerValue
@@ -1912,7 +1936,7 @@ LoopData :: struct {
    continueLabelSSAId:     SSAId;
    mergeLabelSSAId:        SSAId;
    deferBase:              int;   // count of CompilationData.deferStack when the body of the loop started. break and continue run the defers above it
-   iteratorDeclaration:    *Code_Declaration; // for loops. break it; and continue it; refer to the loop by its iterator
+   iteratorDeclaration:    *Code_Declaration; // break it; and continue it; refer to a for loop by its iterator, break x; to a while x := ... by its variable
    isMacro:                bool;  // the loop a macro with an early return is put in. it is not a loop for break and continue
    crossingExitCodes:      [..] s32; // the exits from inside this loop to a loop outside of it, see GenerateLoopExit
 }
@@ -2091,7 +2115,8 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
          data.fragmentOutputIdentifiers = NewArray(header.returns.count, Identifier);
          for header.returns {
             _, isNumeric := GetNumericInfo(it.type);
-            assert(isNumeric || IsMatrixType(it.type), "returning stuff other than intrinsics not implemented yet! you tried to return: %", it.type.*);
+            assert(isNumeric || IsMatrixType(it.type), "returning stuff other than intrinsics not implemented yet! you tried to return: %", TypeName(it.type));
+            assert(!IsBoolOrBoolVector(it.type), "a fragment shader cant output a bool. loc: %", GetLocationString(it));
 
             data.fragmentOutputIdentifiers[it_index] = .{ type = .Variable, variable.declaration = it };
          }
@@ -6302,7 +6327,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
       // write the OpTypePointer of forward declared pointers whose pointee is now written
       for data.pendingPointers {
          tip := cast(*TypeInfoPointer) it._type;
-         pointerToIdentifier: Identifier = .{ type = ._Type, _type = tip.pointerTo };
+         pointerToIdentifier: Identifier = .{ type = ._Type, _type = GetPointeeMemoryType(tip) };
          pointerToStatus := table_find_pointer(*data.writtenIdentifiers, pointerToIdentifier);
          if (pointerToStatus == null || pointerToStatus.* != .Written) continue;
 
@@ -6613,7 +6638,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
          } else if (ti.type == TYPE_INFO_RUNTIME_ARRAY_TAG) {
             tira := cast(*TypeInfoRuntimeArray) ti;
 
-            elementTypeIdentifier: Identifier = .{ type = ._Type, _type = tira.elementType };
+            elementTypeIdentifier: Identifier = .{ type = ._Type, _type = GetMemoryType(tira.elementType) };
             WriteTypeOrVariableOrConstant(data, b, elementTypeIdentifier);
 
             WriteSingleInstruction(
@@ -6657,7 +6682,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
                   tip.storageClass
                );
             } else {
-               pointerToIdentifier: Identifier = .{ type = ._Type, _type = tip.pointerTo };
+               pointerToIdentifier: Identifier = .{ type = ._Type, _type = GetPointeeMemoryType(tip) };
 
                WriteTypeOrVariableOrConstant(data, b, pointerToIdentifier);
 
@@ -6692,6 +6717,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
 
                memberType := ConvertJaiTypeIfNecessary(it.type, it.notes);
                if (ti.type == TYPE_INFO_DECORATIONLESS_COPY_OF_STRUCT_TAG) memberType = GetFunctionStorageClassType(memberType);
+               if (!CompareType(tis, cast(*Type_Info) SpirvIntrinsics.MeshPerPrimitive)) memberType = GetMemoryType(memberType); // its cullPrimitive is a builtin
 
                memberTypeIdentifier: Identifier = .{ type = ._Type, _type = memberType };
                WriteTypeOrVariableOrConstant(data, b, memberTypeIdentifier);
@@ -6751,7 +6777,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
                case .FIXED; {
                   elementType := tia.element_type;
                   assert(tia.element_type.type != .POINTER, "tia.element_type.type: %. known limitation: cant use pointers inside array. wrap them in a struct for now", tia.element_type.type);
-                  elementTypeIdentifier: Identifier = .{ type = ._Type, _type = elementType };
+                  elementTypeIdentifier: Identifier = .{ type = ._Type, _type = GetMemoryType(elementType) };
                   WriteTypeOrVariableOrConstant(data, b, elementTypeIdentifier);
 
                   arraySizeIdentifier: Identifier = .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx tia.array_count, bitSize = 32 } };
@@ -6800,7 +6826,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             return;
          }
 
-         assert(false, "not yet implemented! if it is a variant then idk. type: %!\n", type.*);
+         assert(false, "the type % is not supported in a shader. a distinct type can only be a distinct number, bool, struct or enum in memory", TypeName(type));
 
       case .Void;
          WriteSingleInstruction(
@@ -7044,9 +7070,11 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
          array_add(*operands, GetSSAId(data, typeIdentifier));
          array_add(*operands, GetSSAId(data, identifier));
 
+         isVector := IsNumericVector(identifier.compositeLiteral.type);
          for identifier.compositeLiteral.arguments {
-            WriteTypeOrVariableOrConstant(data, b, it.*);
-            array_add(*operands, ac(GetSSAId(data, it.*)));
+            argument := ifx isVector then it.* else GetMemoryConstant(it.*);
+            WriteTypeOrVariableOrConstant(data, b, argument);
+            array_add(*operands, ac(GetSSAId(data, argument)));
          }
 
 
@@ -7078,6 +7106,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
          }
 
       case .NullConstant;
+         assert(!ContainsBufferPointer(GetDecoratedType(identifier.nullConstant)), "% has a pointer to buffer memory in it, it cant be an OpConstantNull. see GenerateDefaultValueWithPointers", TypeName(identifier.nullConstant));
          typeIdentifier: Identifier = .{ type = ._Type, _type = identifier.nullConstant };
          WriteTypeOrVariableOrConstant(data, b, typeIdentifier);
 
@@ -7628,6 +7657,10 @@ RETURN :: (ssaId: SSAId, ssaIdSpirvType: *Type_Info, caller := #scope_caller) #e
 GenerateInstructions :: (data: *CompilationData, node: *Code_Node, general_: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData = .{}, lValueOut: *SSAId = null, spirvType: **Type_Info = null, lValueOutSpirvType: **Type_Info = null, identifierOut: *Identifier = null) -> SSAId {
    if (IsScopeAccess(node)) return GenerateInstructions(data, SkipScopeAccess(node), general_, function, currentFunction, additionalData, lValueOut, spirvType, lValueOutSpirvType, identifierOut);
 
+   outerNode := compilingNode;
+   compilingNode = node; // see ReportFailedAssertion
+   defer compilingNode = outerNode;
+
    general := ifx general_ != null then general_ else data.generalBuilder;
    assert(general != null);
 
@@ -7680,7 +7713,7 @@ GenerateInstructions :: (data: *CompilationData, node: *Code_Node, general_: *Bu
       case .TAGGED_UNION_BINDING;         #through;
       case .DIRECTIVE_ADD_CONTEXT;        #through;
       case .DIRECTIVE_CONTEXT_TYPE;
-         assert(false, "code node kind: %. not valid.", node.kind);
+         assert(false, "% is not supported in a shader. loc: %", DescribeNodeKind(node.kind), GetLocationString(node));
 
       case .PROCEDURE_HEADER;          #through;
       case .MAKE_VARARGS;              #through;
@@ -7692,7 +7725,7 @@ GenerateInstructions :: (data: *CompilationData, node: *Code_Node, general_: *Bu
       case .PLACEHOLDER;               #through;
       case .DIRECTIVE_WILDCARD;        #through;
       case .RESOLVED_OVERLOAD;
-         assert(false, "code node kind: %. idk what to do with this", node.kind);
+         assert(false, "% is not supported in a shader. loc: %", DescribeNodeKind(node.kind), GetLocationString(node));
 
       case .EXTRACT;
          return GenerateExtract(data, node, general, function, currentFunction, additionalData, lValueOut, spirvType, lValueOutSpirvType, identifierOut);
@@ -7736,6 +7769,10 @@ GenerateInstructions :: (data: *CompilationData, node: *Code_Node, general_: *Bu
       case .USING;
          cu := cast(*Code_Using) node;
          if (cu.expression.kind == .DECLARATION || IsMacroCall(cu.expression)) GenerateInstructions(data, cu.expression, general, function, currentFunction);
+
+         // see EvaluateUsingBaseOnce
+         hasVariables, variables := table_find(*data.usingVariables, cu);
+         if (hasVariables) for variables  GenerateInstructions(data, it, general, function, currentFunction);
          return 0;
 
       // the compiler gives the code that is inserted. it is not a scope, the declarations in it are in the enclosing scope.
@@ -7865,7 +7902,14 @@ GenerateExtract :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
          RETURN(valueSSAId, valueSpirvType);
       }
 
-      assert(ce.from.kind == .PROCEDURE_CALL, "kind: %, loc: %", ce.from.kind, GetLocationString(node));
+      // a, b: s32 = x;
+      if (ce.from.kind != .PROCEDURE_CALL) {
+         assert(!ContainsCall(ce.from), "giving more than one variable the value of an expression that has a call is not supported. loc: %", GetLocationString(node));
+         valueSpirvType: *Type_Info;
+         valueSSAId := GenerateInstructions(data, ce.from, general, function, currentFunction, .{ spirvShouldHaveBeenType = GetNodeType(node) }, spirvType = *valueSpirvType);
+         RETURN(valueSSAId, valueSpirvType);
+      }
+
       found, structSSAId := table_find(*data.multipleReturnValues, cast(*Code_Procedure_Call) ce.from);
       assert(found, "the call is not generated before its values are used. loc: %", GetLocationString(node));
 
@@ -7950,7 +7994,8 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
 
          // the values of enums are integer literals of the type of the enum
          type = UnwindEnum(type);
-         shouldHaveBeenType := UnwindEnum(additionalData.spirvShouldHaveBeenType);
+         AssertNotDistinctType(additionalData.spirvShouldHaveBeenType, node);
+         shouldHaveBeenType := UnwindEnum(UnwindVariantsUpToDistinct(additionalData.spirvShouldHaveBeenType));
 
          // number literals inside untyped struct literals have no type (void). the value is stored as float64 or s64 depending on the flags.
          if (type.type != .INTEGER && type.type != .FLOAT) {
@@ -7993,13 +8038,13 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
                      identifier.intLiteral.value._u64 = cl._u64;
                   }
                }
-            } else if (additionalData.spirvShouldHaveBeenType.type == .FLOAT) {
+            } else if (shouldHaveBeenType.type == .FLOAT) {
                // integer to float
 
                value := ifx tii.signed then cast(float64) cl._s64 else cast(float64) cl._u64;
-               identifier = FloatLiteralIdentifier(value, additionalData.spirvShouldHaveBeenType.runtime_size * 8);
+               identifier = FloatLiteralIdentifier(value, shouldHaveBeenType.runtime_size * 8);
             } else {
-               assert(false, "an integer literal cant be of type %. loc: %", additionalData.spirvShouldHaveBeenType.*, GetLocationString(node));
+               assert(false, "an integer literal cant be of type %. (an operator procedure cant be used either, the jai compiler doesnt tell the metaprogram which one is called. call a procedure instead). loc: %", TypeName(additionalData.spirvShouldHaveBeenType), GetLocationString(node));
             }
 
             if (identifierOut != null) identifierOut.* = identifier;
@@ -8030,7 +8075,7 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
             if (it == null) AssertUnionDefaultsInLiteral(data, general, function, currentFunction, GetStructMembers(tis)[it_index].type, node);
          }
 
-         isConstant := IsStructLiteralConstant(data, cl);
+         isConstant := !ContainsBufferPointer(type) && IsStructLiteralConstant(data, cl);
          if (isConstant) {
             identifier: Identifier = .{ type = .CompositeLiteral, compositeLiteral = .{ type = type } };
             identifier.compositeLiteral.arguments = NewArray(memberExpressions.count, *Identifier);
@@ -8056,35 +8101,23 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
             if (identifierOut != null) identifierOut.* = identifier;
             RETURN(GetSSAId(data, identifier), type);
          } else {
-            resultSSAId := GetNextSSAId(data);
-            typeIdentifier: Identifier = .{ type = ._Type, _type = type };
-
-            operands: [..] Any;
-            array_add(*operands, GetSSAId(data, typeIdentifier));
-            array_add(*operands, resultSSAId);
-
             // like jai, the values are evaluated in the order they are written: .{ b = F(), a = G() } calls F first. then the default values of the members that are not given.
             values := NewArray(memberExpressions.count, SSAId,, temp);
+            valueTypes := NewArray(memberExpressions.count, *Type_Info,, temp);
             for memberIndex: GetStructLiteralEvaluationOrder(cl, memberExpressions) {
                expression := memberExpressions[memberIndex];
                shouldHaveBeenType := ConvertJaiTypeIfNecessary(GetStructMembers(tis)[memberIndex].type, GetStructMembers(tis)[memberIndex].notes);
+               valueTypes[memberIndex] = shouldHaveBeenType;
 
                if (expression == null) {
-                  values[memberIndex] = GetSSAId(data, GetDefaultValueIdentifier(data, general, function, currentFunction, shouldHaveBeenType));
+                  values[memberIndex] = GenerateDefaultValueWithPointers(data, general, function, currentFunction, shouldHaveBeenType);
                } else {
                   values[memberIndex] = GenerateInstructions(data, expression, general, function, currentFunction, .{ spirvShouldHaveBeenType = shouldHaveBeenType });
                }
             }
 
-            for values  array_add(*operands, ac(it));
-
-            WriteSingleInstructionIfReachable(
-               function,
-               *data.isBlockReachable,
-               .CompositeConstruct,
-               .. operands
-            );
-
+            // a vector is made of bools, a struct is not (see GetMemoryType)
+            resultSSAId := ifx IsNumericVector(type) then EmitValue(data, function, .CompositeConstruct, type, ..values) else EmitStructOrArray(data, function, type, values, valueTypes);
             RETURN(resultSSAId, type);
          }
 
@@ -8098,7 +8131,7 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
          elements := cl.array_literal_info.array_members;
          assert(elements.count == tia.array_count, "loc: %", GetLocationString(node));
 
-         isConstant := true;
+         isConstant := !ContainsBufferPointer(tia);
          for elements {
             if (it.kind == .LITERAL && (cast(*Code_Literal) it).value_type == .STRUCT) {
                if (!IsStructLiteralConstant(data, cast(*Code_Literal) it)) isConstant = false;
@@ -8123,15 +8156,13 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
             RETURN(GetSSAId(data, identifier), tia);
          }
 
-         resultSSAId := GetNextSSAId(data);
-         operands: [..] Any;
-         array_add(*operands, GetSSAId(data, .{ type = ._Type, _type = tia }), resultSSAId);
+         values := NewArray(elements.count, SSAId);
+         valueTypes := NewArray(elements.count, *Type_Info);
          for elements {
-            elementSSAId := GenerateInstructions(data, it, general, function, currentFunction, .{ spirvShouldHaveBeenType = tia.element_type });
-            array_add(*operands, ac(elementSSAId));
+            valueTypes[it_index] = tia.element_type;
+            values[it_index] = GenerateInstructions(data, it, general, function, currentFunction, .{ spirvShouldHaveBeenType = tia.element_type });
          }
-
-         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .CompositeConstruct, .. operands);
+         resultSSAId := EmitStructOrArray(data, function, tia, values, valueTypes);
          RETURN(resultSSAId, tia);
       }
 
@@ -8190,7 +8221,7 @@ GenerateIdent :: (data: *CompilationData, node: *Code_Node, general: *BuilderTyp
       pointerType := GetPointerType(baseType, loopBase.storageClass);
       if (additionalData.isLValue) RETURN(loopBase.addressSSAId, pointerType);
 
-      valueSSAId := Load(data, function, .{ type = ._Type, _type = baseType }, loopBase.addressSSAId, loopBase.storageClass == .PhysicalStorageBuffer);
+      valueSSAId := Load(data, function, .{ type = ._Type, _type = baseType }, loopBase.addressSSAId, loopBase.storageClass);
       if (lValueOutSpirvType != null) lValueOutSpirvType.* = pointerType;
       if (lValueOut != null)           lValueOut.* = loopBase.addressSSAId;
       RETURN(valueSSAId, baseType);
@@ -8250,7 +8281,7 @@ GenerateIdent :: (data: *CompilationData, node: *Code_Node, general: *BuilderTyp
    }
 
    variableTypeIdentifier: Identifier = .{ type = ._Type, _type = variableType };
-   deferencedSSAId := Load(data, function, variableTypeIdentifier, variableSSAId, variableStorageClass == .PhysicalStorageBuffer);
+   deferencedSSAId := Load(data, function, variableTypeIdentifier, variableSSAId, variableStorageClass);
 
    if (lValueOutSpirvType != null)  lValueOutSpirvType.* = GetPointerType(variableType, variableStorageClass);
    if (lValueOut != null)           lValueOut.* = variableSSAId;
@@ -8283,7 +8314,7 @@ GenerateUnaryOperator :: (data: *CompilationData, node: *Code_Node, general: *Bu
             function,
             .{ type = ._Type, _type = cuoType },
             subexpressionSSAId,
-            tip.storageClass == .PhysicalStorageBuffer,
+            tip.storageClass,
          );
 
          if (lValueOutSpirvType != null) lValueOutSpirvType.* = subexpressionSpirvType;
@@ -8332,7 +8363,7 @@ GenerateUnaryOperator :: (data: *CompilationData, node: *Code_Node, general: *Bu
          } else if (isNumeric && info.kind == .Signed) {
             op = .SNegate;
          } else {
-            assert(false, "not yet implemented! type: %", subexpressionType.*);
+            assert(false, "operator % of % is not supported. (an operator procedure cant be used either, the jai compiler doesnt tell the metaprogram which one is called. call a procedure instead). loc: %", OperatorToString(cuo.operator_type), TypeName(subexpressionType), GetLocationString(node));
          }
 
          WriteSingleInstructionIfReachable(
@@ -8367,7 +8398,8 @@ GenerateUnaryOperator :: (data: *CompilationData, node: *Code_Node, general: *Bu
          } else if (cuo.operator_type == #char "~" && isNumeric && (info.kind == .Signed || info.kind == .Unsigned)) {
             op = .Not;
          } else {
-            assert(false, "not yet implemented! operator: %, type: %, loc: %", cuo.operator_type, subexpressionType.*, GetLocationString(node));
+            AssertNotDistinctType(subexpressionType, node);
+            assert(false, "operator % of % is not supported. (an operator procedure cant be used either, the jai compiler doesnt tell the metaprogram which one is called. call a procedure instead). loc: %", OperatorToString(cuo.operator_type), TypeName(subexpressionType), GetLocationString(node));
          }
 
          WriteSingleInstructionIfReachable(
@@ -8468,7 +8500,7 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
          );
 
          leftSSAId := GenerateInstructions(data, cbo.left, general, function, currentFunction, .{ spirvShouldHaveBeenType = boolType });
-         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, resultVariableSSAId, leftSSAId);
+         Store(data, function, resultVariableSSAId, leftSSAId, SpvStorageClass.Function, boolType);
 
          rightLabelSSAId := GetNextSSAId(data);
          mergeLabelSSAId := GetNextSSAId(data);
@@ -8482,11 +8514,11 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
 
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, rightLabelSSAId);
          rightSSAId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = boolType });
-         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, resultVariableSSAId, rightSSAId);
+         Store(data, function, resultVariableSSAId, rightSSAId, SpvStorageClass.Function, boolType);
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, mergeLabelSSAId);
 
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, mergeLabelSSAId);
-         resultSSAId := Load(data, function, boolTypeIdentifier, resultVariableSSAId, false);
+         resultSSAId := Load(data, function, boolTypeIdentifier, resultVariableSSAId, SpvStorageClass.Function);
 
          RETURN(resultSSAId, boolType);
       }
@@ -8517,7 +8549,7 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
                indexSSAId
             );
 
-            dereferencedSSAId := Load(data, caller.function, .{ type = ._Type, _type = elementType }, lValueSSAId, false);
+            dereferencedSSAId := Load(data, caller.function, .{ type = ._Type, _type = elementType }, lValueSSAId, SpvStorageClass.Function);
             RETURN(dereferencedSSAId, elementType);
          }
 
@@ -8666,7 +8698,7 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
 
             assert(pointerLValueSSAId != U32_MAX && pointerLValueSpirvType != null, "the pointer cant be assigned. loc: %", GetLocationString(node));
             AssertWritable(data, cast(*TypeInfoPointer) pointerLValueSpirvType, node);
-            Store(data, function, pointerLValueSSAId, resultSSAId, (cast(*TypeInfoPointer) pointerLValueSpirvType).storageClass == .PhysicalStorageBuffer, pointerSpirvType);
+            Store(data, function, pointerLValueSSAId, resultSSAId, (cast(*TypeInfoPointer) pointerLValueSpirvType).storageClass, pointerSpirvType);
             RETURN(resultSSAId, null);
          }
 
@@ -8698,7 +8730,7 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
             function,
             leftLValueSSAId,
             binaryArithmeticSSAId,
-            tipLeftLValue.storageClass == .PhysicalStorageBuffer,
+            tipLeftLValue.storageClass,
             binaryArithmeticSpirvType
          );
 
@@ -8739,7 +8771,7 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
             function,
             leftId,
             rightId,
-            tipLeftId.storageClass == .PhysicalStorageBuffer,
+            tipLeftId.storageClass,
             tipLeftId.pointerTo
          );
 
@@ -8871,7 +8903,7 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
 
       if (!returnsValue) RETURN(0, null);
 
-      resultSSAId := Load(data, function, .{ type = ._Type, _type = resultVariableType }, resultVariableSSAId, false);
+      resultSSAId := Load(data, function, .{ type = ._Type, _type = resultVariableType }, resultVariableSSAId, SpvStorageClass.Function);
       RETURN(resultSSAId, resultVariableType);
    }
 
@@ -9313,13 +9345,7 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          );
          NoteBufferPointerDeclaration(data, parameterVariableSSAId, spirvType);
 
-         WriteSingleInstructionIfReachable(
-            function,
-            *data.isBlockReachable,
-            .Store,
-            parameterVariableSSAId,
-            argumentSSAId
-         );
+         Store(data, function, parameterVariableSSAId, argumentSSAId, storageClass, argumentType);
 
          argumentSSAId = parameterVariableSSAId;
       }
@@ -9339,8 +9365,8 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
    );
 
    for copies {
-      valueSSAId := Load(data, function, .{ type = ._Type, _type = it.type }, it.copySSAId, false);
-      Store(data, function, it.addressSSAId, valueSSAId, false, it.type);
+      valueSSAId := Load(data, function, .{ type = ._Type, _type = it.type }, it.copySSAId, SpvStorageClass.Function);
+      Store(data, function, it.addressSSAId, valueSSAId, SpvStorageClass.Function, it.type);
    }
 
    if (returnTypeIdentifier.type == .Void) RETURN(resultSSAId, returnType);
@@ -9396,8 +9422,6 @@ GenerateLoopControl :: (data: *CompilationData, node: *Code_Node, general: *Buil
 GenerateWhile :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData, lValueOut: *SSAId, spirvType: **Type_Info, lValueOutSpirvType: **Type_Info, identifierOut: *Identifier) -> SSAId {
    cw := cast(*Code_While) node;
 
-   conditionType := GetNodeType(cw.condition);
-
    headerLabelSSAId := GetNextSSAId(data);
    conditionLabelSSAId := GetNextSSAId(data);
    bodyLabelSSAId := GetNextSSAId(data);
@@ -9413,6 +9437,7 @@ GenerateWhile :: (data: *CompilationData, node: *Code_Node, general: *BuilderTyp
       mergeLabelSSAId      = mergeLabelSSAId,
       deferBase            = data.deferStack.count,
    };
+   if (cw.condition.kind == .DECLARATION) loopData.iteratorDeclaration = cast(*Code_Declaration) cw.condition;
    array_add(*data.loopStack, *loopData);
 
    WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, headerLabelSSAId);
@@ -9430,7 +9455,19 @@ GenerateWhile :: (data: *CompilationData, node: *Code_Node, general: *BuilderTyp
    WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, conditionLabelSSAId);
    WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, conditionLabelSSAId);
 
-   conditionSSAId := GenerateInstructions(data, cw.condition, general, function, currentFunction, .{ spirvShouldHaveBeenType = conditionType });
+   conditionSSAId: SSAId;
+   if (cw.condition.kind == .DECLARATION) {
+      // while x := F() { ... }  x gets its value in every iteration, then it is the condition
+      variableSpirvType: *Type_Info;
+      variableSSAId := GenerateInstructions(data, cw.condition, general, function, currentFunction, spirvType = *variableSpirvType);
+      assert(variableSpirvType != null && variableSpirvType.type == TYPE_INFO_POINTER_TAG, "loc: %", GetLocationString(cw.condition));
+      variableType := (cast(*TypeInfoPointer) variableSpirvType).pointerTo;
+      valueSSAId := Load(data, function, .{ type = ._Type, _type = variableType }, variableSSAId, SpvStorageClass.Function);
+      conditionSSAId = ConvertValue(data, function, valueSSAId, variableType, cast(*Type_Info) bool, cw.condition);
+   } else {
+      // jai doesnt cast the condition of a while to bool like it does for an if
+      conditionSSAId = GenerateInstructions(data, cw.condition, general, function, currentFunction, .{ spirvShouldHaveBeenType = cast(*Type_Info) bool });
+   }
    WriteSingleInstructionIfReachable(
       function,
       *data.isBlockReachable,
@@ -9459,7 +9496,10 @@ GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, 
       // #if doesnt create a scope, so the defers in it are for the enclosing scope
       takenBlock := GetStaticIfTakenBlock(ci);
       if (takenBlock != null) {
-         for takenBlock.statements  GenerateInstructions(data, it, general, function, currentFunction);
+         for takenBlock.statements {
+            if (!data.isBlockReachable) break; // see GenerateBlock
+            GenerateInstructions(data, it, general, function, currentFunction);
+         }
       }
       return 0;
    }
@@ -9499,16 +9539,16 @@ GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, 
 
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, thenLabelSSAId);
       thenSSAId := GenerateInstructions(data, ci.then_block.statements[0], general, function, currentFunction, .{ spirvShouldHaveBeenType = variableType });
-      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, resultVariableSSAId, thenSSAId);
+      Store(data, function, resultVariableSSAId, thenSSAId, SpvStorageClass.Function, variableType);
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, endLabelSSAId);
 
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, elseLabelSSAId);
       elseSSAId := GenerateInstructions(data, ci.else_block.statements[0], general, function, currentFunction, .{ spirvShouldHaveBeenType = variableType });
-      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, resultVariableSSAId, elseSSAId);
+      Store(data, function, resultVariableSSAId, elseSSAId, SpvStorageClass.Function, variableType);
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, endLabelSSAId);
 
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, endLabelSSAId);
-      resultSSAId := Load(data, function, .{ type = ._Type, _type = variableType }, resultVariableSSAId, false);
+      resultSSAId := Load(data, function, .{ type = ._Type, _type = variableType }, resultVariableSSAId, SpvStorageClass.Function);
 
       RETURN(resultSSAId, variableType);
    }
@@ -9516,7 +9556,7 @@ GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, 
    assert(ci.condition != null);
    assert(ci.then_block != null);
 
-   conditionSSAId := GenerateInstructions(data, ci.condition, general, function, currentFunction);
+   conditionSSAId := GenerateInstructions(data, ci.condition, general, function, currentFunction, .{ spirvShouldHaveBeenType = cast(*Type_Info) bool });
 
    thenLabelSSAId := GetNextSSAId(data);
    endLabelSSAId := GetNextSSAId(data);
@@ -9598,7 +9638,7 @@ GenerateReturn :: (data: *CompilationData, node: *Code_Node, general: *BuilderTy
       if (macroReturn.resultVariableSSAId != 0) {
          assert(cr.arguments_unsorted.count == 1, "loc: %", GetLocationString(node));
          valueSSAId := GenerateInstructions(data, cr.arguments_unsorted[0].expression, general, function, currentFunction, .{ spirvShouldHaveBeenType = macroReturn.resultType });
-         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, macroReturn.resultVariableSSAId, valueSSAId);
+         Store(data, function, macroReturn.resultVariableSSAId, valueSSAId, SpvStorageClass.Function, macroReturn.resultType);
       }
 
       // the defers of the macro (and of the macros inside it) run after the value is evaluated
@@ -9636,7 +9676,8 @@ GenerateReturn :: (data: *CompilationData, node: *Code_Node, general: *BuilderTy
             assert(cr.arguments_sorted.count == data.fragmentOutputIdentifiers.count, "cr.arguments_sorted.count: %, data.fragmentOutputIdentifiers.count: %", cr.arguments_sorted.count, data.fragmentOutputIdentifiers.count);
 
             for cr.arguments_sorted {
-               ssaId := GenerateInstructions(data, it, general, function, currentFunction);
+               outputType := data.fragmentOutputIdentifiers[it_index].variable.declaration.type;
+               ssaId := GenerateInstructions(data, it, general, function, currentFunction, .{ spirvShouldHaveBeenType = outputType });
                WriteSingleInstructionIfReachable(
                   function,
                   *data.isBlockReachable,
@@ -9666,16 +9707,14 @@ GenerateReturn :: (data: *CompilationData, node: *Code_Node, general: *BuilderTy
          procedureType := cast(*Type_Info_Procedure) currentFunction.type;
          assert(cr.arguments_sorted.count == procedureType.return_types.count, "count: %, loc: %", cr.arguments_sorted.count, GetLocationString(node));
 
-         resultSSAId := GetNextSSAId(data);
-         operands: [..] Any;
-         array_add(*operands, GetSSAId(data, returnTypeIdentifier), resultSSAId);
-
+         values := NewArray(cr.arguments_sorted.count, SSAId);
+         valueTypes := NewArray(cr.arguments_sorted.count, *Type_Info);
          for cr.arguments_sorted {
-            valueSSAId := GenerateInstructions(data, it, general, function, currentFunction, .{ spirvShouldHaveBeenType = GetMultipleReturnValueType(procedureType, it_index) });
-            array_add(*operands, ac(valueSSAId));
+            valueTypes[it_index] = GetMultipleReturnValueType(procedureType, it_index);
+            values[it_index] = GenerateInstructions(data, it, general, function, currentFunction, .{ spirvShouldHaveBeenType = valueTypes[it_index] });
          }
 
-         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .CompositeConstruct, .. operands);
+         resultSSAId := EmitStructOrArray(data, function, returnTypeIdentifier._type, values, valueTypes);
          GenerateDefers(data, 0, general, function, currentFunction);
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ReturnValue, resultSSAId);
       } else {
@@ -9810,7 +9849,7 @@ GenerateFor :: (data: *CompilationData, node: *Code_Node, general: *BuilderType,
          else         endSSAId = GenerateInstructions(data, cf.iteration_expression_right, general, function, currentFunction, .{ spirvShouldHaveBeenType = itType });
       }
 
-      itValueSSAId := Load(data, function, .{ type = ._Type, _type = itType }, itSSAId, false);
+      itValueSSAId := Load(data, function, .{ type = ._Type, _type = itType }, itSSAId, SpvStorageClass.Function);
       if (reverse) {
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, GetComparisonOp(.GREATER_OR_EQUAL, itInfo.kind), boolTypeSSAId, conditionSSAId, itValueSSAId, startSSAId);
       } else {
@@ -9820,7 +9859,7 @@ GenerateFor :: (data: *CompilationData, node: *Code_Node, general: *BuilderType,
       // the count of an array view is read in every iteration
       if (!reverse && nodes.count != null) countSSAId = GenerateInstructions(data, nodes.count, general, function, currentFunction, .{ spirvShouldHaveBeenType = indexType });
 
-      indexValueSSAId := Load(data, function, .{ type = ._Type, _type = indexType }, indexSSAId, false);
+      indexValueSSAId := Load(data, function, .{ type = ._Type, _type = indexType }, indexSSAId, SpvStorageClass.Function);
       if (reverse) {
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, GetComparisonOp(.GREATER_OR_EQUAL, indexInfo.kind), boolTypeSSAId, conditionSSAId, indexValueSSAId, indexZero);
       } else {
@@ -9833,7 +9872,7 @@ GenerateFor :: (data: *CompilationData, node: *Code_Node, general: *BuilderType,
    WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, bodyLabelSSAId);
    if (!isRange && !isPointerLoop) {
       elementSSAId := GenerateInstructions(data, nodes.element, general, function, currentFunction, .{ spirvShouldHaveBeenType = itType });
-      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, itSSAId, elementSSAId);
+      Store(data, function, itSSAId, elementSSAId, SpvStorageClass.Function, itType);
    }
 
    // it of a for * loop is the address of the element, computed once in each iteration (changing it_index in the loop doesnt change it)
@@ -9848,23 +9887,32 @@ GenerateFor :: (data: *CompilationData, node: *Code_Node, general: *BuilderType,
 
    // continue
    WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, continueLabelSSAId);
+   continuesSSAId: SSAId;
    {
       step := ifx reverse then SpvOp.ISub else SpvOp.IAdd;
 
       if (!isRange) {
-         indexValueSSAId := Load(data, function, .{ type = ._Type, _type = indexType }, indexSSAId, false);
+         indexValueSSAId := Load(data, function, .{ type = ._Type, _type = indexType }, indexSSAId, SpvStorageClass.Function);
          nextIndexSSAId := GetNextSSAId(data);
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, step, indexTypeSSAId, nextIndexSSAId, indexValueSSAId, indexOne);
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, indexSSAId, nextIndexSSAId);
       } else {
          itOne := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = itInfo.kind == .Unsigned, value._s64 = 1, bitSize = itInfo.bitSize } });
-         itValueSSAId := Load(data, function, .{ type = ._Type, _type = itType }, itSSAId, false);
+         itValueSSAId := Load(data, function, .{ type = ._Type, _type = itType }, itSSAId, SpvStorageClass.Function);
          nextItSSAId := GetNextSSAId(data);
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, step, GetSSAId(data, .{ type = ._Type, _type = itType }), nextItSSAId, itValueSSAId, itOne);
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, itSSAId, nextItSSAId);
+
+         // like jai: a loop over an unsigned range ends if the step goes past the end of the type (0..U32_MAX, or "for < 0..n"), a signed one wraps and goes on
+         if (itInfo.kind == .Unsigned) {
+            itZero := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._s64 = 0, bitSize = itInfo.bitSize } });
+            continuesSSAId = GetNextSSAId(data);
+            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .INotEqual, boolTypeSSAId, continuesSSAId, ifx reverse then itValueSSAId else nextItSSAId, itZero);
+         }
       }
    }
-   WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, headerLabelSSAId);
+   if (continuesSSAId != 0) WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .BranchConditional, continuesSSAId, headerLabelSSAId, mergeLabelSSAId);
+   else                     WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, headerLabelSSAId);
 
    WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, mergeLabelSSAId);
    EndLoop(data, function);
@@ -9924,14 +9972,13 @@ GenerateDeclaration :: (data: *CompilationData, node: *Code_Node, general: *Buil
       expressionSSAId := macroPointerArgumentSSAId;
       if (expressionSSAId == 0)  expressionSSAId = GenerateInstructions(data, cd.expression, general, function, currentFunction, .{ spirvShouldHaveBeenType = variableType });
 
-      // if you just declared something you cant be storing into PhysicalStorageBuffer therefore i dont need to use the dedicated Store function
-      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, variableSSAId, expressionSSAId);
+      Store(data, function, variableSSAId, expressionSSAId, storageClass, variableType);
    } else if (!(cd.flags & .IS_UNINITIALIZED) && !IsNotedInputVariable(cd) && !isShared && !IsRayQueryOrHitObject(variableType)) {
       // like jai, a declaration without a value gets the default values of the struct, or zero.
       // (IS_UNINITIALIZED is "---" and also the iterators of for loops. the incoming payload is the input of the shader.
       // a workgroup variable or the task payload is shared by all the invocations of the workgroup, they would all initialize it.)
       defaultSSAId := GenerateDefaultValue(data, general, function, currentFunction, variableType);
-      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Store, variableSSAId, defaultSSAId);
+      Store(data, function, variableSSAId, defaultSSAId, storageClass, variableType);
    }
 
    // a declaration can be generated more than once (if it is in a deferred block), it is declared once
@@ -9984,6 +10031,13 @@ GenerateCast :: (data: *CompilationData, node: *Code_Node, general: *BuilderType
 
    expressionSSAId := GenerateInstructions(data, cc.expression, general, function, currentFunction);
 
+   if (cc.cast_flags & .AS) {
+      assert(castFrom.type == TYPE_INFO_POINTER_TAG && castTo.type == TYPE_INFO_POINTER_TAG, "using a % as a % because of an #as member is not supported, only a pointer to it. write the member instead. loc: %", TypeName(cc.expression.type), TypeName(cc.type), GetLocationString(node));
+      isAsPointer, memberPointerSSAId := ConvertPointerToAsMember(data, function, expressionSSAId, castFrom, castTo, node);
+      assert(isAsPointer, "this cast of % to % because of an #as member is not supported. write the member instead. loc: %", TypeName(cc.expression.type), TypeName(cc.type), GetLocationString(node));
+      RETURN(memberPointerSSAId, castTo);
+   }
+
    // the vectors are structs for jai, a cast between them is cast,force. for structs jai reinterprets the bits, for scalars cast,force converts the value,
    // and what it will mean once vectors are real jai types isnt known. so a cast of a vector is an error: vectorcast converts each component, asuint, asint, asfloat reinterpret the bits.
    if (IsNumericVector(castTo) || IsNumericVector(castFrom)) {
@@ -9995,6 +10049,50 @@ GenerateCast :: (data: *CompilationData, node: *Code_Node, general: *BuilderType
    assert(resultSpirvType != null);
 
    RETURN(resultSSAId, resultSpirvType);
+}
+
+//
+// Derived :: struct { x: s32; #as using base: Base; }
+// a *Derived is converted to a *Base implicitly. it is the address of the member, which is not the address of the struct if the member isnt the first one.
+// false if this is not such a conversion. (an explicit cast(*Base) is not, jai doesnt change the address there)
+//
+ConvertPointerToAsMember :: (data: *CompilationData, b: *BuilderType, ssaId: SSAId, fromType: *Type_Info, toType: *Type_Info, node: *Code_Node) -> bool, SSAId {
+   if (fromType.type != TYPE_INFO_POINTER_TAG || toType.type != TYPE_INFO_POINTER_TAG) return false, 0;
+   from := cast(*TypeInfoPointer) fromType;
+   to   := cast(*TypeInfoPointer) toType;
+
+   structType := UnwindVariantsAllTheWay(GetDecoratedType(from.pointerTo));
+   memberType := GetDecoratedType(to.pointerTo);
+   if (structType.type != .STRUCT || structType == UnwindVariantsAllTheWay(memberType)) return false, 0;
+
+   found, offset := GetOffsetOfAsMember(cast(*Type_Info_Struct) structType, memberType);
+   if (!found) return false, 0;
+
+   assert(from.storageClass == .PhysicalStorageBuffer && to.storageClass == .PhysicalStorageBuffer, "using a pointer to % as a pointer to % because of an #as member is only supported for pointers to buffer memory. loc: %", TypeName(structType), TypeName(memberType), GetLocationString(node));
+
+   u64Type := cast(*Type_Info) u64;
+   addressSSAId := EmitValue(data, b, .ConvertPtrToU, u64Type, ssaId);
+   if (offset != 0) {
+      offsetSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx offset, bitSize = 64 } });
+      addressSSAId = EmitValue(data, b, .IAdd, u64Type, addressSSAId, offsetSSAId);
+   }
+   return true, EmitValue(data, b, .ConvertUToPtr, toType, addressSSAId);
+}
+
+// the offset of the #as member of this type (in bytes), it can be in another #as member. false if there is none
+GetOffsetOfAsMember :: (tis: *Type_Info_Struct, type: *Type_Info) -> bool, int {
+   for tis.members {
+      if (!(it.flags & .AS)) continue;
+      if (it.type == type) return true, it.offset_in_bytes;
+   }
+
+   for tis.members {
+      if (!(it.flags & .AS) || it.type.type != .STRUCT) continue;
+      found, offset := GetOffsetOfAsMember(cast(*Type_Info_Struct) it.type, type);
+      if (found) return true, it.offset_in_bytes + offset;
+   }
+
+   return false, 0;
 }
 
 // an array view of a fixed array is { array.count, *array[0] }. the data of a view is a buffer pointer, so the array must be in buffer memory.
@@ -10079,42 +10177,53 @@ GenerateCompoundDeclaration :: (data: *CompilationData, node: *Code_Node, genera
       AssertWritable(data, tip, it.node);
 
       valueSSAId := ConvertValue(data, function, values[it_index], valueTypes[it_index], tip.pointerTo, it.node);
-      Store(data, function, targetSSAId, valueSSAId, tip.storageClass == .PhysicalStorageBuffer, tip.pointerTo);
+      Store(data, function, targetSSAId, valueSSAId, tip.storageClass, tip.pointerTo);
    }
 
    return 0;
 }
 
+// the memory a variable is in is given by its note. with another note next to it, it is not clear what is meant
+HasStorageNote :: (cd: *Code_Declaration, name: string) -> bool {
+   for cd.notes {
+      if (it.text != name) continue;
+      assert(cd.notes.count == 1, "% has % notes, a variable that is @% cant have another note. loc: %", cd.name, cd.notes.count, name, GetLocationString(cd));
+      return true;
+   }
+
+   return false;
+}
+
 IsPayloadVariable :: (cd: *Code_Declaration) -> bool {
-   return cd.notes.count == 1 && cd.notes[0].text == RAY_PAYLOAD_QUALIFIER;
+   return HasStorageNote(cd, RAY_PAYLOAD_QUALIFIER);
 }
 
 IsIncomingPayloadVariable :: (cd: *Code_Declaration) -> bool {
-   return cd.notes.count == 1 && cd.notes[0].text == INCOMING_RAY_PAYLOAD_QUALIFIER;
+   return HasStorageNote(cd, INCOMING_RAY_PAYLOAD_QUALIFIER);
 }
 
 IsWorkgroupVariable :: (cd: *Code_Declaration) -> bool {
-   return cd.notes.count == 1 && cd.notes[0].text == WORKGROUP_QUALIFIER;
+   return HasStorageNote(cd, WORKGROUP_QUALIFIER);
 }
 
 IsTaskPayloadVariable :: (cd: *Code_Declaration) -> bool {
-   return cd.notes.count == 1 && cd.notes[0].text == TASK_PAYLOAD_QUALIFIER;
+   return HasStorageNote(cd, TASK_PAYLOAD_QUALIFIER);
 }
 
 IsHitAttributeVariable :: (cd: *Code_Declaration) -> bool {
-   return cd.notes.count == 1 && cd.notes[0].text == HIT_ATTRIBUTE_QUALIFIER;
+   return HasStorageNote(cd, HIT_ATTRIBUTE_QUALIFIER);
 }
 
 IsCallableDataVariable :: (cd: *Code_Declaration) -> bool {
-   return cd.notes.count == 1 && cd.notes[0].text == CALLABLE_DATA_QUALIFIER;
+   return HasStorageNote(cd, CALLABLE_DATA_QUALIFIER);
 }
 
 IsIncomingCallableDataVariable :: (cd: *Code_Declaration) -> bool {
-   return cd.notes.count == 1 && cd.notes[0].text == INCOMING_CALLABLE_DATA_QUALIFIER;
+   return HasStorageNote(cd, INCOMING_CALLABLE_DATA_QUALIFIER);
 }
 
 IsHitObjectAttributeVariable :: (cd: *Code_Declaration) -> bool {
-   return cd.notes.count == 1 && cd.notes[0].text == HIT_OBJECT_ATTRIBUTE_QUALIFIER;
+   return HasStorageNote(cd, HIT_OBJECT_ATTRIBUTE_QUALIFIER);
 }
 
 // the variables that are not private to an invocation (they are not in Function storage class), the note says which memory they are in.
@@ -10353,7 +10462,8 @@ GetScalarTypeOrVectorElementType :: (type_: *Type_Info) -> *Type_Info {
    }
 }
 
-IsFloatScalarOrVector :: (type: *Type_Info) -> bool {
+IsFloatScalarOrVector :: (type_: *Type_Info) -> bool {
+   type := UnwindVariantsUpToDistinct(type_);
    if (type.type == .FLOAT) {
       return true;
    } else if (type.type == .STRUCT) {
@@ -10516,7 +10626,7 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
          return resultSSAId;
       }
 
-      assert(castFromIsNumeric && castFromInfo.components == castToInfo.components, "cant cast % to %. loc: %", castFrom.*, castTo.*, GetLocationString(node));
+      assert(castFromIsNumeric && castFromInfo.components == castToInfo.components, "cant cast % to %. loc: %", TypeName(castFrom), TypeName(castTo), GetLocationString(node));
 
       op := ifx castFromInfo.kind == .Float then SpvOp.FUnordNotEqual else SpvOp.INotEqual;
       zeroSSAId := GetSSAId(data, .{ type = .NullConstant, nullConstant = castFrom });
@@ -10527,7 +10637,7 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
    // from bool: ifx x then 1 else 0
    castFromInfo, castFromIsNumeric := GetNumericInfo(castFrom);
    if (castFromIsNumeric && castFromInfo.kind == .Bool) {
-      assert(castToIsNumeric && castToInfo.components == 1 && castFromInfo.components == 1, "cant cast % to %. loc: %", castFrom.*, castTo.*, GetLocationString(node));
+      assert(castToIsNumeric && castToInfo.components == 1 && castFromInfo.components == 1, "cant cast % to %. loc: %", TypeName(castFrom), TypeName(castTo), GetLocationString(node));
 
       one: Identifier;
       if (castToInfo.kind == .Float) {
@@ -10546,6 +10656,7 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
       fromStorageClass := (cast(*TypeInfoPointer) castFrom).storageClass;
       toStorageClass := (cast(*TypeInfoPointer) castTo).storageClass;
       assert(fromStorageClass == toStorageClass, "a pointer to % memory cant be a pointer to % memory (for example a pointer to a local variable cant be passed to a procedure, stored or chosen with ifx). loc: %", fromStorageClass, toStorageClass, GetLocationString(node));
+      assert(fromStorageClass == .PhysicalStorageBuffer, "a pointer to % memory cant be cast to a pointer to another type (% to %), only a pointer to buffer memory. loc: %", fromStorageClass, TypeName(castFrom), TypeName(castTo), GetLocationString(node));
 
       resultSSAId := GetNextSSAId(data);
       WriteSingleInstructionIfReachable(
@@ -10560,8 +10671,14 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
       return resultSSAId;
    }
 
+   assert(castFrom.type != TYPE_INFO_POINTER_TAG, "a cast of a pointer to % is not supported, a pointer can only be cast to another pointer or to bool. loc: %", TypeName(castTo), GetLocationString(node));
+   assert(castTo.type != TYPE_INFO_POINTER_TAG, "a cast of % to a pointer is not supported, only a pointer can be cast to a pointer. loc: %", TypeName(castFrom), GetLocationString(node));
+
+   AssertNotDistinctType(castTo, node);
+   AssertNotDistinctType(castFrom, node);
+
    // then neither pointer
-   assert(castTo.type != TYPE_INFO_POINTER_TAG && castFrom.type != TYPE_INFO_POINTER_TAG, "castTo: %, castFrom: %, loc: %", castTo.*, castFrom.*, GetLocationString(node));
+   assert(castTo.type != TYPE_INFO_POINTER_TAG && castFrom.type != TYPE_INFO_POINTER_TAG, "castTo: %, castFrom: %, loc: %", TypeName(castTo), TypeName(castFrom), GetLocationString(node));
 
    // doing vector or scalar cast for integers (floats not yet implemented)
    // this is a two stage cast:
@@ -10595,8 +10712,8 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
       }
 
       // float to int
-      assert(toIsNumeric && (toInfo.kind == .Signed || toInfo.kind == .Unsigned), "not yet implemented! castFrom: %, castTo: %, loc: %", castFrom.*, castTo.*, GetLocationString(node));
-      assert(toInfo.components == fromInfo.components, "castFrom: %, castTo: %, loc: %", castFrom.*, castTo.*, GetLocationString(node));
+      assert(toIsNumeric && (toInfo.kind == .Signed || toInfo.kind == .Unsigned), "not yet implemented! castFrom: %, castTo: %, loc: %", TypeName(castFrom), TypeName(castTo), GetLocationString(node));
+      assert(toInfo.components == fromInfo.components, "castFrom: %, castTo: %, loc: %", TypeName(castFrom), TypeName(castTo), GetLocationString(node));
 
       resultSSAId := GetNextSSAId(data);
       WriteSingleInstructionIfReachable(
@@ -10612,12 +10729,12 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
    }
 
    fromIsInt := fromIsNumeric && (fromInfo.kind == .Signed || fromInfo.kind == .Unsigned);
-   assert(fromIsInt, "not yet implemented! castFrom: %, loc: %", castFrom.*, GetLocationString(node));
+   assert(fromIsInt, "not yet implemented! castFrom: %, loc: %", TypeName(castFrom), GetLocationString(node));
 
    if (IsIntScalarOrVector(castTo)) {
       // int to int
       toInfo, toIsNumeric := GetNumericInfo(castTo);
-      assert(toIsNumeric, "not yet implemented! castTo: %, loc: %", castTo.*, GetLocationString(node));
+      assert(toIsNumeric, "not yet implemented! castTo: %, loc: %", TypeName(castTo), GetLocationString(node));
 
       sizeCastType := GetNumericType(fromInfo.kind, toInfo.bitSize, toInfo.components);
       assert(sizeCastType != null, "not yet implemented!");
@@ -10655,7 +10772,7 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
       return resultSSAId;
    } else {
       // int to float
-      assert(IsFloatScalarOrVector(castTo));
+      assert(IsFloatScalarOrVector(castTo), "a cast from % to % is not supported. loc: %", TypeName(castFrom), TypeName(castTo), GetLocationString(node));
 
       resultSSAId := GetNextSSAId(data);
       WriteSingleInstructionIfReachable(
@@ -10676,6 +10793,12 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
 // an operator on any other type is an operator procedure the user declared, but the compiler doesnt tell the metaprogram which procedure it chose for the operator
 // (Code_Binary_Operator doesnt have it), and choosing it here would mean doing the overload resolution of jai.
 //
+// a distinct type can be declared, loaded and stored. there is no way to compute with it.
+AssertNotDistinctType :: (type: *Type_Info, node: *Code_Node) {
+   if (IsMatrixType(type)) return;
+   assert(UnwindVariantsUpToDistinct(type).type != .VARIANT, "% is a distinct type, literals, casts and operators of distinct types are not supported. use #type,isa or the type itself. loc: %", TypeName(type), GetLocationString(node));
+}
+
 AssertNotUserOperator :: (leftType: *Type_Info, rightType: *Type_Info, node: *Code_Binary_Operator) {
    IsBuiltin :: (type: *Type_Info) -> bool {
       _, isNumeric := GetNumericInfo(type);
@@ -10691,7 +10814,10 @@ IsCastOfAddressToPointee :: (cc: *Code_Cast) -> bool {
    if (cc.expression.kind != .UNARY_OPERATOR) return false;
    cuo := cast(*Code_Unary_Operator) cc.expression;
    if (cuo.operator_type != #char "*" || cuo.subexpression.type == null) return false;
-   if (cc.type.type == .POINTER) return false;
+
+   // a pointer can be cast to these, so it is a cast the user wrote: cast(u64) *x is the address of x, cast(bool) *x is true
+   type := UnwindEnum(UnwindVariantsAllTheWay(cc.type));
+   if (type.type == .POINTER || type.type == .INTEGER || type.type == .BOOL) return false;
    return cc.type == cuo.subexpression.type;
 }
 
@@ -10713,9 +10839,19 @@ TypeName :: (type: *Type_Info) -> string {
 
       case .STRUCT;
          return (cast(*Type_Info_Struct) type).name;
+
+      case .INTEGER;
+         tii := cast(*Type_Info_Integer) type;
+         return tprint("%1%2", ifx tii.signed then "s" else "u", tii.runtime_size * 8);
+
+      case .FLOAT;    return tprint("f%", type.runtime_size * 8);
+      case .BOOL;     return "bool";
+      case .VOID;     return "void";
+      case .ENUM;     return (cast(*Type_Info_Enum) type).name;
+      case .POINTER;  return tprint("*%", TypeName((cast(*Type_Info_Pointer) type).pointer_to));
    }
 
-   return tprint("%", type);
+   return tprint("%", type.type);
 }
 
 OperatorToString :: (operatorType: Operator_Type) -> string {
@@ -10732,10 +10868,14 @@ ConvertValue :: (data: *CompilationData, b: *BuilderType, ssaId: SSAId, fromType
 
    // a struct (or array) and its decorationless copy are logically the same type, OpCopyLogical converts between them in both directions.
    if (IsDecorationlessType(toType) || IsDecorationlessType(fromType)) {
+      assert(CompareType(GetDecoratedType(toType), GetDecoratedType(fromType)), "a % cant be converted to a %. loc: %", TypeName(GetDecoratedType(fromType)), TypeName(GetDecoratedType(toType)), GetLocationString(node));
       resultSSAId := GetNextSSAId(data);
       WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .CopyLogical, GetSSAId(data, .{ type = ._Type, _type = toType }), resultSSAId, ssaId);
       return resultSSAId;
    }
+
+   isAsPointer, memberPointerSSAId := ConvertPointerToAsMember(data, b, ssaId, fromType, toType, node);
+   if (isAsPointer) return memberPointerSSAId;
 
    return DoCast(data, b, toType, fromType, ssaId, node);
 }
@@ -10859,7 +10999,20 @@ DoBinaryArithmetic :: (data: *CompilationData, b: *BuilderType, leftType: *Type_
       } else if (isNumeric && (info.kind == .Signed || info.kind == .Unsigned)) {
          op = GetIntegerOpFromOperatorType(operatorType, ifx info.kind == .Signed then Signedness.Signed else .Unsigned);
       } else {
-         assert(false, "not implemented yet! type: %\n", type.*);
+         AssertNotDistinctType(type, node);
+         assert(false, "operator % of % is not supported. loc: %", OperatorToString(operatorType), TypeName(type), GetLocationString(node));
+      }
+
+      // the result of OpSRem is undefined in vulkan if an operand is negative (without maintenance8), the one of OpSDiv is not.
+      // a % b is a - b * (a / b)
+      if (op == .SRem) {
+         typeSSAId := GetSSAId(data, typeIdentifier);
+         quotientSSAId := GetNextSSAId(data);
+         productSSAId := GetNextSSAId(data);
+         WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .SDiv, typeSSAId, quotientSSAId, leftId, rightId);
+         WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .IMul, typeSSAId, productSSAId, rightId, quotientSSAId);
+         WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .ISub, typeSSAId, resultSSAId, leftId, productSSAId);
+         return resultSSAId;
       }
 
       WriteSingleInstructionIfReachable(
@@ -10898,10 +11051,10 @@ DoBinaryArithmetic :: (data: *CompilationData, b: *BuilderType, leftType: *Type_
 
             if (spirvType != null) spirvType.* = resultType;
          } else {
-            assert(false, "not yet implemented! if it is a broadcast i think i will implement it probably sometime surely Clueless. left: %, right: %, loc: %", leftType.*, rightType.*, GetLocationString(node));
+            assert(false, "operator * of % and % is not supported. loc: %", TypeName(leftType), TypeName(rightType), GetLocationString(node));
          }
       } else {
-         assert(false, "not yet implemented! loc: %", GetLocationString(node));
+         assert(false, "operator % of % and % is not supported. loc: %", OperatorToString(operatorType), TypeName(leftType), TypeName(rightType), GetLocationString(node));
       }
    }
 
@@ -10940,6 +11093,10 @@ TableAdd :: (table: *Table, key: table.Key_Type, value: table.Value_Type) {
 DetermineCodeNodeTypes :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
    found, value := table_find(*data.codeNodeTypes, node);
    if (found) return value;
+
+   outerNode := compilingNode;
+   compilingNode = node; // see ReportFailedAssertion
+   defer compilingNode = outerNode;
 
    if (IsScopeAccess(node)) {
       type := DetermineCodeNodeTypes(data, SkipScopeAccess(node));
@@ -11061,11 +11218,139 @@ DetermineCodeNodeTypes :: (data: *CompilationData, node: *Code_Node) -> *Type_In
       case .DIRECTIVE_RUN;
          assert(false, "the jai compiler doesnt give the result of #run to the metaprogram, so it cant be used in a shader. loc: %", GetLocationString(node));
 
-      case; assert(false, "not yet implemented! kind: %", node.kind);
+      case; assert(false, "% is not supported in a shader. loc: %", DescribeNodeKind(node.kind), GetLocationString(node));
    }
 
    assert(false, "didnt return! kind: %", node.kind);
    return null;
+}
+
+// what the user wrote, for the nodes that are not supported
+DescribeNodeKind :: (kind: Code_Node.Kind) -> string {
+   if kind == {
+      case .MAKE_VARARGS;                 return "a procedure with a variable number of arguments (..T)";
+      case .CONTEXT;                      return "the context";
+      case .PUSH_CONTEXT;                 return "push_context";
+      case .ASM;                          return "#asm";
+      case .EXPRESSION_QUERY;             return "type_of, is_constant and so on of an expression, where it is not a compile time constant,";
+      case .DIRECTIVE_COMPILE_TIME;       return "#compile_time";
+      case .DIRECTIVE_LOCATION;           return "#location";
+      case .DIRECTIVE_BYTES;              return "#bytes";
+      case .DIRECTIVE_CODE;               return "a value of type Code";
+      case .DIRECTIVE_THIS;               return "#this";
+      case .DIRECTIVE_BAKE;               return "#bake_arguments inside a shader";
+      case .DIRECTIVE_CONTEXT_TYPE;       return "#Context";
+      case .DIRECTIVE_PROCEDURE_NAME;     return "#procedure_name";
+      case .DIRECTIVE_EXISTS;             return "#exists";
+   }
+
+   return tprint("%", kind);
+}
+
+//
+// using a.b[i].c;  is  p := *a.b[i]; using p.c;  if b is in buffer memory. the address of a local array cant be stored, there it is  index := i; using a.b[index].c;
+// a pointer that is read from memory (using a.p; or using p.q.c;) is read once too.
+// a pointer variable is not: using p; (or p.c, or p.*) p = q; the members are the ones of q after that.
+// variables: the ones that are made here. they get their value where the using is (see the .USING case of GenerateInstructions).
+//
+EvaluateUsingBaseOnce :: (data: *CompilationData, node: *Code_Node, variables: *[..] *Code_Declaration) -> *Code_Node {
+   MakeVariable :: (data: *CompilationData, value: *Code_Node, name: string, variables: *[..] *Code_Declaration) -> *Code_Node {
+      declaration := New(Code_Declaration);
+      declaration.location = value.location;
+      declaration.type = value.type;
+      declaration.name = name;
+      declaration.expression = value;
+      DetermineCodeNodeTypes(data, declaration);
+      array_add(variables, declaration);
+
+      ident := New(Code_Ident);
+      ident.location = value.location;
+      ident.type = value.type;
+      ident.name = name;
+      ident.resolved_declaration = declaration;
+      return ident;
+   }
+
+   if IsScopeAccess(node)  return EvaluateUsingBaseOnce(data, SkipScopeAccess(node), variables);
+
+   if node.kind == {
+      case .IDENT;
+         return node;
+
+      case .UNARY_OPERATOR;
+         cuo := cast(*Code_Unary_Operator) node;
+         subexpression := EvaluateUsingBaseOnce(data, cuo.subexpression, variables);
+         result := cuo;
+         if (subexpression != cuo.subexpression) {
+            result = New(Code_Unary_Operator);
+            result.* = cuo.*;
+            result.subexpression = subexpression;
+         }
+         if (result.type.type == .POINTER && result.operator_type != #char "*") return MakeVariable(data, result, "__using_pointer__", variables);
+         return result;
+
+      case .CAST;
+         cc := cast(*Code_Cast) node;
+         expression := EvaluateUsingBaseOnce(data, cc.expression, variables);
+         if (expression == cc.expression) return node;
+         result := New(Code_Cast);
+         result.* = cc.*;
+         result.expression = expression;
+         return result;
+
+      case .BINARY_OPERATOR;
+         cbo := cast(*Code_Binary_Operator) node;
+         isSubscript := cbo.operator_type == .ARRAY_SUBSCRIPT;
+         assert(isSubscript || cbo.operator_type == #char ".", "using this expression is not supported. declare a variable with its value (or its address) and use that. loc: %", GetLocationString(node));
+
+         if (isSubscript && node.type.type == .POINTER) return MakeVariable(data, node, "__using_pointer__", variables);
+
+         if (isSubscript && GetLValueStorageClass(data, node) == .PhysicalStorageBuffer) {
+            pointerType := New(Type_Info_Pointer);
+            pointerType.type = .POINTER;
+            pointerType.runtime_size = 8;
+            pointerType.pointer_to = node.type;
+
+            address := New(Code_Unary_Operator);
+            address.location = node.location;
+            address.type = pointerType;
+            address.operator_type = #char "*";
+            address.subexpression = node;
+
+            element := New(Code_Unary_Operator);
+            element.location = node.location;
+            element.type = node.type;
+            element.operator_type = .POINTER_DEREFERENCE;
+            element.subexpression = MakeVariable(data, address, "__using_element__", variables);
+            return element;
+         }
+
+         left := EvaluateUsingBaseOnce(data, cbo.left, variables);
+         right := cbo.right;
+         if isSubscript {
+            _, isConstant := EvaluateConstant(data, right);
+            if (!isConstant) right = MakeVariable(data, right, "__using_index__", variables);
+         }
+
+         result := cbo;
+         if (left != cbo.left || right != cbo.right) {
+            result = New(Code_Binary_Operator);
+            result.* = cbo.*;
+            result.left = left;
+            result.right = right;
+         }
+         if (result.type.type == .POINTER) return MakeVariable(data, result, "__using_pointer__", variables);
+         return result;
+   }
+
+   assert(false, "using this expression is not supported. declare a variable with its value (or its address) and use that. loc: %", GetLocationString(node));
+   return null;
+}
+
+// a using statement, and the expression its members are accessed through
+UsingInScope :: struct {
+   node: *Code_Using;
+   base: *Code_Node;
 }
 
 DetermineUsingType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
@@ -11103,7 +11388,14 @@ DetermineUsingType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
    // the members are accessed through the expression where they are used (see GetUsingAccess), so it is evaluated there, every time.
    // an expression that does something (a call) would be evaluated once by jai.
    assert(!ContainsCall(base), "using an expression that has a call is not supported. declare a variable with its value and use that. loc: %", GetLocationString(node));
-   array_add(*data.usingStack, base);
+
+   // using array[i];  jai finds the element once, where the using is. if i changes after that the members are still the ones of the same element.
+   variables: [..] *Code_Declaration;
+   base = EvaluateUsingBaseOnce(data, base, *variables);
+   if (variables.count > 0) TableAdd(*data.usingVariables, cu, variables);
+   DetermineCodeNodeTypes(data, base);
+
+   array_add(*data.usingStack, .{ cu, base });
 
    TableAdd(*data.codeNodeTypes, node, cast(*Type_Info) void);
    return cast(*Type_Info) void;
@@ -11122,6 +11414,12 @@ DetermineLiteralType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info
       type := ConvertJaiTypeIfNecessary(node.type, string.[]);
       TableAdd(*data.codeNodeTypes, node, type);
       return type;
+   }
+
+   // true and false inside an untyped struct literal have no type (void)
+   if (cl.value_type == .BOOLEAN && UnwindVariantsAllTheWay(node.type).type != .BOOL) {
+      TableAdd(*data.codeNodeTypes, node, cast(*Type_Info) bool);
+      return cast(*Type_Info) bool;
    }
 
    // this is not sufficient.
@@ -11367,7 +11665,7 @@ DetermineBinaryOperatorType :: (data: *CompilationData, node: *Code_Node) -> *Ty
                return newMemberType;
             }
 
-            case; assert(false, "type: %", leftType.type);
+            case; assert(false, "% has no members in a shader. loc: %", TypeName(leftType), GetLocationString(node));
          }
 
       case .ARRAY_SUBSCRIPT;
@@ -11395,11 +11693,11 @@ DetermineBinaryOperatorType :: (data: *CompilationData, node: *Code_Node) -> *Ty
                return tira.elementType;
             }
 
-            case; assert(false, "type: %", leftType.type); return null;
+            case; assert(false, "[] of % is not supported. (an operator procedure cant be used either, the jai compiler doesnt tell the metaprogram which one is called. call a procedure instead). loc: %", TypeName(leftType), GetLocationString(node)); return null;
          }
 
 
-      case; assert(false, "operator: %", cbo.operator_type);
+      case; assert(false, "operator % is not supported in a shader. loc: %", OperatorToString(cbo.operator_type), GetLocationString(node));
    }
 
    assert(false, "didnt return! kind: %", node.kind);
@@ -11642,7 +11940,7 @@ DetermineCastType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
    // you cant change storage classes with casts
    // so the resulting pointer has the same storage class as the casted pointer
    if (cc.type.type == .POINTER) {
-      assert(castFrom.type == TYPE_INFO_POINTER_TAG, "type: %", castFrom.type);
+      assert(castFrom.type == TYPE_INFO_POINTER_TAG, "a cast of % to a pointer is not supported, only a pointer can be cast to a pointer. loc: %", TypeName(castFrom), GetLocationString(node));
       tipCastFrom := cast(*TypeInfoPointer) castFrom;
 
       indirectionLevel := GetIndirectionLevelSpirvPointer(tipCastFrom);
@@ -11650,10 +11948,7 @@ DetermineCastType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
 
       // pointerTo
       for 0..indirectionLevel - 2 {
-         current := newPointers[it];
-         next := newPointers[it + 1];
-
-         current.pointerTo = *next;
+         newPointers[it].pointerTo = *newPointers[it + 1];
       }
       newPointers[newPointers.count - 1].pointerTo = ConvertJaiTypeIfNecessary(GetBaseType(cc.type), string.[]);
 
@@ -11874,8 +12169,9 @@ DetermineExtractType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info
       type: *Type_Info;
       if (ce.from.kind == .COMMA_SEPARATED_ARGUMENTS) {
          type = DetermineCodeNodeTypes(data, (cast(*Code_Comma_Separated_Arguments) ce.from).arguments[ce.index].node);
+      } else if (ce.from.kind != .PROCEDURE_CALL) {
+         type = DetermineCodeNodeTypes(data, ce.from); // a, b: s32 = x;
       } else {
-         assert(ce.from.kind == .PROCEDURE_CALL, "kind: %, loc: %", ce.from.kind, GetLocationString(node));
          DetermineCodeNodeTypes(data, ce.from);
          header := GetHeaderFromCodeProcedureCall(cast(*Code_Procedure_Call) ce.from);
          type = GetMultipleReturnValueType(cast(*Type_Info_Procedure) header.type, ce.index);
@@ -12557,6 +12853,7 @@ CollectNumericUses :: (type: *Type_Info, uses: *NumericUses, visited: *VisitedTy
 
    info, isNumeric := GetNumericInfo(type);
    if (isNumeric) {
+      if (info.kind == .Bool) uses.integers8 = true; // a bool in memory is a u8, see GetMemoryType
       if ((info.kind == .Signed || info.kind == .Unsigned) && info.bitSize == 8)  uses.integers8  = true;
       if ((info.kind == .Signed || info.kind == .Unsigned) && info.bitSize == 16) uses.integers16 = true;
       if (info.kind == .Float && info.bitSize == 64) uses.floats64 = true;
@@ -12609,7 +12906,9 @@ FloatLiteralIdentifier :: (value: float64, bitSize: int) -> Identifier {
 }
 
 // an enum is its integer type in spirv. the values of the enum are constants of that type.
-UnwindEnum :: (type: *Type_Info) -> *Type_Info {
+// a variant that is not distinct is its type.
+UnwindEnum :: (type_: *Type_Info) -> *Type_Info {
+   type := UnwindVariantsUpToDistinct(type_);
    if (type.type == .ENUM) return (cast(*Type_Info_Enum) type).internal_type;
    return type;
 }
@@ -12631,8 +12930,15 @@ UnwindVariants :: (type: *Type_Info, ignoreDistinct: bool) -> *Type_Info {
 
 GetHeaderFromCodeProcedureCall :: (cpc: *Code_Procedure_Call) -> *Code_Procedure_Header {
    GetHeaderFromCodeIdent :: (ci: *Code_Ident) -> *Code_Procedure_Header #expand {
-      assert(ci.resolved_declaration.type_inst.type_valued_expression.kind == .PROCEDURE_HEADER, "kind: %", ci.resolved_declaration.type_inst.type_valued_expression);
-      return xx ci.resolved_declaration.type_inst.type_valued_expression;
+      declaration := ci.resolved_declaration;
+      assert(declaration != null, "% is not resolved. loc: %", ci.name, GetLocationString(ci));
+      assert((declaration.flags & .IS_CONSTANT) != 0, "% is a procedure pointer, there are no procedure pointers in spirv. only a procedure that is known at compile time can be called. loc: %", ci.name, GetLocationString(ci));
+
+      typeInst := declaration.type_inst;
+      if (typeInst != null && typeInst.type_valued_expression != null && typeInst.type_valued_expression.kind == .PROCEDURE_HEADER)  return xx typeInst.type_valued_expression;
+
+      assert(declaration.expression != null && declaration.expression.kind == .PROCEDURE_HEADER, "the procedure % is not known at compile time. loc: %", ci.name, GetLocationString(ci));
+      return xx declaration.expression;
    }
 
    header: *Code_Procedure_Header;
@@ -12649,7 +12955,12 @@ GetHeaderFromCodeProcedureCall :: (cpc: *Code_Procedure_Call) -> *Code_Procedure
 
       header = GetHeaderFromCodeIdent(ci);
    } else {
-      assert(false);
+      assert(false, "a call of % is not supported. loc: %", cpc.resolved_procedure_expression.kind, GetLocationString(cpc));
+   }
+
+   // an argument with a side effect would be lost
+   if (cpc.context_modification != null) {
+      for cpc.context_modification.modification_expressions  assert(!ContainsCall(it), "there is no context in a shader, the values given to it after ,, are not evaluated. loc: %", GetLocationString(it));
    }
 
    return header;
@@ -12714,23 +13025,95 @@ alignof :: (type: *Type_Info) -> s64 {
    return 0;
 }
 
-// use this if the storage class might be PhysicalStorageBuffer.
-// if you are sure that it can't be PhysicalStorageBuffer, you can directly use WriteSingleInstructionIfReachable.
-// type: spirv type of the thing you store
-Store :: (data: *CompilationData, b: *BuilderType, storeTo: SSAId, storeWhat: SSAId, storingToPhysicalStorageBuffer: bool, type: *Type_Info) {
+//
+// a bool in memory
+//
+// OpTypeBool has no size, it cant be in memory that something outside of the shader sees (buffers, push constants, payloads...). spirv-val doesnt say anything about it,
+// but the drivers read and write 4 bytes for it. a bool of jai is a byte. so a bool in memory is a u8 (a bool2 is a u8x2...) that is 0 or 1, and it is converted when it is loaded and stored.
+// it is the same for every storage class, and for the members of a struct and the elements of an array that is a value, so the same struct can be copied anywhere.
+// only the builtins that are bools (frontfacing, cullPrimitive) are OpTypeBool in memory, they are Input or Output.
+//
+IsBoolOrBoolVector :: (type: *Type_Info) -> bool {
+   if (type.type != .BOOL && type.type != .STRUCT && type.type != .VARIANT) return false;
+   info, isNumeric := GetNumericInfo(type);
+   return isNumeric && info.kind == .Bool;
+}
+
+// the type of a member or an element of this type
+GetMemoryType :: (type: *Type_Info) -> *Type_Info {
+   if (!IsBoolOrBoolVector(type)) return type;
+   info := GetNumericInfo(type);
+   return GetNumericType(.Unsigned, 8, info.components);
+}
+
+// the type an OpTypePointer points to
+GetPointeeMemoryType :: (tip: *TypeInfoPointer) -> *Type_Info {
+   if (tip.storageClass == .Input || tip.storageClass == .Output) return tip.pointerTo;
+   return GetMemoryType(tip.pointerTo);
+}
+
+ConvertBoolToMemory :: (data: *CompilationData, b: *BuilderType, ssaId: SSAId, type: *Type_Info) -> SSAId {
+   if (!IsBoolOrBoolVector(type)) return ssaId;
+
+   memoryType := GetMemoryType(type);
+   info := GetNumericInfo(type);
+   one := UnsignedLiteral(1, 1);
+   if (info.components > 1) {
+      ones: Identifier = .{ type = .CompositeLiteral, compositeLiteral = .{ type = memoryType } };
+      ones.compositeLiteral.arguments = NewArray(info.components, *Identifier);
+      for * ones.compositeLiteral.arguments {
+         it.* = New(Identifier);
+         it.*.* = one;
+      }
+      one = ones;
+   }
+
+   return EmitValue(data, b, .Select, memoryType, ssaId, GetSSAId(data, one), GetSSAId(data, .{ type = .NullConstant, nullConstant = memoryType }));
+}
+
+ConvertBoolFromMemory :: (data: *CompilationData, b: *BuilderType, ssaId: SSAId, type: *Type_Info) -> SSAId {
+   if (!IsBoolOrBoolVector(type)) return ssaId;
+   return EmitValue(data, b, .INotEqual, type, ssaId, GetSSAId(data, .{ type = .NullConstant, nullConstant = GetMemoryType(type) }));
+}
+
+// a constant that is a member or an element of a constant struct or array
+GetMemoryConstant :: (identifier: Identifier) -> Identifier {
+   if identifier.type == {
+      case .BoolLiteral;   return UnsignedLiteral(ifx identifier.boolLiteral then cast(u64) 1 else 0, 1);
+      case .NullConstant;  return .{ type = .NullConstant, nullConstant = GetMemoryType(identifier.nullConstant) };
+
+      case .CompositeLiteral;
+         if (!IsBoolOrBoolVector(identifier.compositeLiteral.type)) return identifier;
+         result: Identifier = .{ type = .CompositeLiteral, compositeLiteral = .{ type = GetMemoryType(identifier.compositeLiteral.type) } };
+         result.compositeLiteral.arguments = NewArray(identifier.compositeLiteral.arguments.count, *Identifier);
+         for * result.compositeLiteral.arguments {
+            it.* = New(Identifier);
+            it.*.* = GetMemoryConstant(identifier.compositeLiteral.arguments[it_index].*);
+         }
+         return result;
+   }
+
+   return identifier;
+}
+
+// use these for everything that can be a bool. type: the type of the value
+Store :: (data: *CompilationData, b: *BuilderType, storeTo: SSAId, storeWhat: SSAId, storageClass: SpvStorageClass, type: *Type_Info) {
    if (IsUnionAddress(storeTo)) {
       StoreToUnion(data, b, GetUnionAddress(data, storeTo), storeWhat, type);
       return;
    }
 
    pointerSSAId := storeTo;
-   if (storingToPhysicalStorageBuffer) pointerSSAId = GetPointerWithMatrixLayout(data, b, storeTo, type);
+   if (storageClass == .PhysicalStorageBuffer) pointerSSAId = GetPointerWithMatrixLayout(data, b, storeTo, type);
+
+   valueSSAId := storeWhat;
+   if (storageClass != .Input && storageClass != .Output) valueSSAId = ConvertBoolToMemory(data, b, storeWhat, type);
 
    operands: [..] Any;
    array_add(*operands, pointerSSAId);
-   array_add(*operands, storeWhat);
+   array_add(*operands, valueSSAId);
 
-   if (storingToPhysicalStorageBuffer) {
+   if (storageClass == .PhysicalStorageBuffer) {
       array_add(*operands, SpvMemoryAccessMask.AlignedMask, alignof(type));
    }
 
@@ -12742,22 +13125,24 @@ Store :: (data: *CompilationData, b: *BuilderType, storeTo: SSAId, storeWhat: SS
    );
 }
 
-// maybe only do Aligned only if you are loading from a physical storage buffer.
-// tho this requires one additional argument to be passed
-Load :: (data: *CompilationData, b: *BuilderType, typeIdentifier: Identifier, loadFrom: SSAId, loadingFromPhysicalStorageBuffer: bool) -> SSAId {
+Load :: (data: *CompilationData, b: *BuilderType, typeIdentifier: Identifier, loadFrom: SSAId, storageClass: SpvStorageClass) -> SSAId {
    if (IsUnionAddress(loadFrom)) return LoadFromUnion(data, b, typeIdentifier._type, GetUnionAddress(data, loadFrom));
 
    pointerSSAId := loadFrom;
-   if (loadingFromPhysicalStorageBuffer) pointerSSAId = GetPointerWithMatrixLayout(data, b, loadFrom, typeIdentifier._type);
+   if (storageClass == .PhysicalStorageBuffer) pointerSSAId = GetPointerWithMatrixLayout(data, b, loadFrom, typeIdentifier._type);
+
+   isBoolInMemory := storageClass != .Input && storageClass != .Output && typeIdentifier.type == ._Type && IsBoolOrBoolVector(typeIdentifier._type);
+   loadedTypeIdentifier := typeIdentifier;
+   if (isBoolInMemory) loadedTypeIdentifier._type = GetMemoryType(typeIdentifier._type);
 
    dereferencedSSAId := GetNextSSAId(data);
 
    operands: [..] Any;
-   array_add(*operands, GetSSAId(data, typeIdentifier));
+   array_add(*operands, GetSSAId(data, loadedTypeIdentifier));
    array_add(*operands, dereferencedSSAId);
    array_add(*operands, pointerSSAId);
 
-   if (loadingFromPhysicalStorageBuffer) {
+   if (storageClass == .PhysicalStorageBuffer) {
       array_add(*operands, SpvMemoryAccessMask.AlignedMask, alignof(typeIdentifier._type));
    }
 
@@ -12768,6 +13153,7 @@ Load :: (data: *CompilationData, b: *BuilderType, typeIdentifier: Identifier, lo
       .. operands
    );
 
+   if (isBoolInMemory) return ConvertBoolFromMemory(data, b, dereferencedSSAId, typeIdentifier._type);
    return dereferencedSSAId;
 }
 
@@ -12910,6 +13296,12 @@ GetForLoopNodes :: (data: *CompilationData, cf: *Code_For) -> ForLoopNodes {
 // the value a declaration without an initializer gets: the default values of the members of a struct (recursively), zero for everything else.
 // type can be a decorationless copy of a struct or an array, the result is then converted with OpCopyLogical.
 GenerateDefaultValue :: (data: *CompilationData, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, type: *Type_Info) -> SSAId {
+   if (ContainsBufferPointer(GetDecoratedType(type))) {
+      ssaId := GenerateDefaultValueWithPointers(data, general, function, currentFunction, GetDecoratedType(type));
+      if (type == GetDecoratedType(type)) return ssaId;
+      return EmitValue(data, function, .CopyLogical, type, ssaId);
+   }
+
    // zero can be created directly in the decorationless type
    if (!HasDefaultValues(GetDecoratedType(type))) return GetSSAId(data, .{ type = .NullConstant, nullConstant = type });
 
@@ -12925,6 +13317,66 @@ GenerateDefaultValue :: (data: *CompilationData, general: *BuilderType, function
    }
 
    return ssaId;
+}
+
+// a pointer to buffer memory cant be an OpConstantNull, and neither can something that has one in it. (a union is an array of integers, see UnionLayout)
+ContainsBufferPointer :: (type: *Type_Info) -> bool {
+   if type.type == {
+      case .POINTER; #through;
+      case TYPE_INFO_POINTER_TAG;
+         return true;
+
+      case .ARRAY;
+         tia := cast(*Type_Info_Array) type;
+         return tia.array_type == .VIEW || ContainsBufferPointer(tia.element_type);
+
+      case .STRUCT;
+         if (IsNumericVector(type) || IsUnion(type)) return false;
+         for GetStructMembers(cast(*Type_Info_Struct) type)  if (ContainsBufferPointer(it.type)) return true;
+   }
+
+   return false;
+}
+
+// the default value of a type that has pointers in it (see ContainsBufferPointer). it is not a constant, it is made with instructions
+GenerateDefaultValueWithPointers :: (data: *CompilationData, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, type: *Type_Info) -> SSAId {
+   if (!ContainsBufferPointer(type)) return GetSSAId(data, GetDefaultValueIdentifier(data, general, function, currentFunction, type));
+
+   NullPointer :: (data: *CompilationData, function: *BuilderType, type: *Type_Info) -> SSAId {
+      assert(type.type == TYPE_INFO_POINTER_TAG && (cast(*TypeInfoPointer) type).storageClass == .PhysicalStorageBuffer, "null can only be a PhysicalStorageBuffer pointer");
+      return EmitValue(data, function, .ConvertUToPtr, type, GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = 0, bitSize = 64 } }));
+   }
+
+   if (type.type == TYPE_INFO_POINTER_TAG) return NullPointer(data, function, type);
+
+   values: [..] SSAId;
+   valueTypes: [..] *Type_Info;
+   if (type.type == .ARRAY) {
+      tia := cast(*Type_Info_Array) type;
+      if (tia.array_type == .VIEW) {
+         array_add(*values, GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = false, value._s64 = 0, bitSize = 64 } }));
+         array_add(*values, NullPointer(data, function, GetPointerType(tia.element_type, .PhysicalStorageBuffer)));
+      } else {
+         element := GenerateDefaultValueWithPointers(data, general, function, currentFunction, ConvertJaiTypeIfNecessary(tia.element_type, string.[]));
+         for 1..tia.array_count  array_add(*values, element);
+      }
+      return EmitValue(data, function, .CompositeConstruct, type, ..values);
+   }
+
+   assert(type.type == .STRUCT, "type: %", TypeName(type));
+   tis := cast(*Type_Info_Struct) type;
+   for GetStructMembers(tis) {
+      memberType := ConvertJaiTypeIfNecessary(it.type, it.notes);
+      array_add(*valueTypes, memberType);
+      defaultValue := GetStructMemberDefaultValue(tis, it_index);
+      if (defaultValue == null) {
+         array_add(*values, GenerateDefaultValueWithPointers(data, general, function, currentFunction, memberType));
+      } else {
+         DetermineCodeNodeTypes(data, defaultValue);
+         array_add(*values, GenerateInstructions(data, defaultValue, general, function, currentFunction, .{ spirvShouldHaveBeenType = memberType }));
+      }
+   }
+   return EmitStructOrArray(data, function, type, values, valueTypes);
 }
 
 // returns a constant
@@ -13054,6 +13506,7 @@ GetFunctionStorageClassType :: (type: *Type_Info) -> *Type_Info {
 // the same struct can also be in a buffer where it needs them, so the interface variables use the decorationless copy of the struct.
 GetInterfaceType :: (type: *Type_Info) -> *Type_Info {
    assert(!DoesTypeContainUnion(type), "% has a union in it, an input or output of a stage cant have one: its members would need different locations and interpolation", TypeName(type));
+   assert(IsBoolOrBoolVector(type) || !DoesTypeContainBool(type), "% has a bool in it, an input or output of a stage cant have one in spirv. use a u32", TypeName(type));
    return GetFunctionStorageClassType(type);
 }
 
@@ -13069,6 +13522,14 @@ GetStaticIfTakenBlock :: (ci: *Code_If) -> *Code_Block {
 
    if (ci.static_if_flags & .EVALUATED_AS_TRUE) return ci.then_block;
    return ci.else_block;
+}
+
+// an integer literal of 32 bits or less in the binary. the bits above its size have to be zero if it is unsigned, and the sign if it is signed
+GetLiteralWord :: (value: u64, bitSize: s64, unsigned: bool) -> u32 {
+   assert(bitSize == 8 || bitSize == 16 || bitSize == 32, "bitSize: %", bitSize);
+   shift := 64 - bitSize;
+   extended := ifx unsigned then (value << shift) >> shift else cast,no_check(u64) ((cast,no_check(s64) (value << shift)) >> shift);
+   return cast(u32) (extended & 0xFFFF_FFFF);
 }
 
 // the cases of a switch statement (if x == { case ...; }). the compiler puts them in the then block.
@@ -13135,8 +13596,7 @@ GenerateSwitch :: (data: *CompilationData, ci: *Code_If, general: *BuilderType, 
          if (selectorInfo.bitSize == 64) {
             array_add(*operands, ac(literal.intLiteral.value._u64));
          } else {
-            mask: u64 = ifx selectorInfo.bitSize == 8 then cast(u64) 0xFF else 0xFFFF_FFFF;
-            array_add(*operands, ac(cast(u32) (literal.intLiteral.value._u64 & mask)));
+            array_add(*operands, ac(GetLiteralWord(literal.intLiteral.value._u64, selectorInfo.bitSize, selectorInfo.kind == .Unsigned)));
          }
          array_add(*operands, ac(labels[it_index]));
       }
@@ -13280,20 +13740,67 @@ DetermineStructLiteralTypes :: (data: *CompilationData, literal: *Code_Literal, 
 
 // returns null if the member doesnt have a default value (or if it is "---") which means zero initialized.
 GetStructMemberDefaultValue :: (tis: *Type_Info_Struct, memberIndex: int) -> *Code_Node {
-   found, cs := table_find(*structDefinitions, tis);
-   if (!found) return null;
+   cs := GetStructDefinition(tis);
+   if (cs == null) return null;
 
-   name := GetStructMembers(tis)[memberIndex].name;
-   for cs.block.statements {
-      cd := GetMemberDeclaration(it);
-      if (cd == null || cd.name != name) continue;
+   AssertMemberDefaultIsNotOverridden(tis, cs, memberIndex);
 
-      if (cd.expression == null) return null;
-      if (cd.flags & .IS_UNINITIALIZED) return null;
-      return cd.expression;
+   member := GetStructMembers(tis)[memberIndex];
+   cd := GetMemberDeclaration(cs, member.name);
+   assert(cd != null, "the declaration of member % of % was not found, so its default value is not known. loc: %", member.name, tis.name, GetLocationString(cs));
+
+   if (cd.flags & .IS_UNINITIALIZED) return null;
+
+   // a, b: s32 = 5;  or  a, b := 5, 6;
+   if (cd.expression != null && cd.expression.kind == .EXTRACT) {
+      ce := cast(*Code_Extract) cd.expression;
+      assert(ce.from != null && ce.from.kind != .PROCEDURE_CALL, "the default value of %.% is not a constant. loc: %", tis.name, member.name, GetLocationString(cd));
+      if (ce.from.kind == .COMMA_SEPARATED_ARGUMENTS) return (cast(*Code_Comma_Separated_Arguments) ce.from).arguments[ce.index].node;
+      return ce.from;
    }
 
+   return cd.expression;
+}
+
+// the definition of a struct. null for the structs that are not defined in the program: the ones made by this compiler, and the vectors and matrices of the metaprogram (see GetNumericType).
+// none of them have default values.
+GetStructDefinition :: (tis: *Type_Info_Struct) -> *Code_Struct {
+   found, cs := table_find(*structDefinitions, tis);
+   if (found) return cs;
+
+   assert(IsNumericVector(tis) || IsMatrixType(tis) || begins_with(tis.name, "__") || IsRayQueryOrHitObject(tis), "the definition of struct % is not known, so the default values of its members are not known", tis.name);
    return null;
+}
+
+// a statement in a struct can change the default value of a member of a member:
+//    Player :: struct { #as using base: Entity; kind = .PLAYER; base.health = 5; }
+AssertMemberDefaultIsNotOverridden :: (tis: *Type_Info_Struct, cs: *Code_Struct, memberIndex: int) {
+   Visit :: (tis: *Type_Info_Struct, memberIndex: int, statements: [] *Code_Node) {
+      for statement: statements {
+         if statement.kind == {
+            case .IF;
+               taken := GetStaticIfTakenBlock(cast(*Code_If) statement);
+               if (taken != null) Visit(tis, memberIndex, taken.statements);
+
+            case .DIRECTIVE_INSERT;
+               expansion := (cast(*Code_Directive_Insert) statement).expansion;
+               if (expansion == null) continue;
+               if (expansion.kind == .BLOCK) Visit(tis, memberIndex, (cast(*Code_Block) expansion).statements);
+               else                          Visit(tis, memberIndex, .[expansion]);
+
+            case .BINARY_OPERATOR;
+               // the first name in a.b[0].c = x;
+               target := (cast(*Code_Binary_Operator) statement).left;
+               while target.kind == .BINARY_OPERATOR  target = (cast(*Code_Binary_Operator) target).left;
+               assert(target.kind == .IDENT, "this statement in struct % is not supported. loc: %", tis.name, GetLocationString(statement));
+
+               path := GetMemberPath(tis, (cast(*Code_Ident) target).name);
+               assert(path.count == 0 || path[0] != memberIndex, "% changes the default value of a member of its member %, this is not supported. set the value where the variable is declared instead. loc: %", tis.name, GetStructMembers(tis)[memberIndex].name, GetLocationString(statement));
+         }
+      }
+   }
+
+   Visit(tis, memberIndex, cs.block.statements);
 }
 
 IsStructLiteralConstant :: (data: *CompilationData, literal: *Code_Literal) -> bool {
@@ -13408,12 +13915,13 @@ BindArrayMacroParameter :: (data: *CompilationData, cd: *Code_Declaration) {
 
 // the declaration of the array that cant be viewed that is given as an argument (also through a parameter that is given one), null if the argument is something else.
 // a fixed array is given to a [] parameter with a cast (jai inserts it), a mesh output is already an array view in jai.
-GetBoundArrayArgument :: (data: *CompilationData, argument: *Code_Node, isMacro: bool) -> *Code_Declaration {
+GetBoundArrayArgument :: (data: *CompilationData, argument_: *Code_Node, isMacro: bool) -> *Code_Declaration {
+   argument := SkipScopeAccess(argument_);
    isFixedArray := false;
    if (argument.kind == .CAST) {
       cc := cast(*Code_Cast) argument;
       if (!IsArrayOfType(argument.type, .VIEW) || !IsArrayOfType(cc.expression.type, .FIXED)) return null;
-      argument = cc.expression;
+      argument = SkipScopeAccess(cc.expression);
       isFixedArray = true;
    }
 
@@ -13501,8 +14009,8 @@ GeneratePointerArgument :: (data: *CompilationData, argument: *Code_Node, parame
    WriteSingleInstruction(general, .Variable, GetSSAId(data, .{ type = ._Type, _type = GetPointerType(pointee, storageClass) }), copySSAId, storageClass);
    NoteBufferPointerDeclaration(data, copySSAId, GetPointerType(pointee, storageClass));
 
-   valueSSAId := Load(data, function, .{ type = ._Type, _type = pointee }, argumentSSAId, false);
-   Store(data, function, copySSAId, valueSSAId, false, pointee);
+   valueSSAId := Load(data, function, .{ type = ._Type, _type = pointee }, argumentSSAId, SpvStorageClass.Function);
+   Store(data, function, copySSAId, valueSSAId, SpvStorageClass.Function, pointee);
 
    return copySSAId, .{ copySSAId = copySSAId, addressSSAId = argumentSSAId, type = pointee };
 }
@@ -13589,11 +14097,12 @@ PointerArgumentCopy :: struct {
 //    pointerParameter   yes (see BindPointerArguments)
 //    *local.member      no
 //    it of for *        no
-IsMemoryObjectDeclarationArgument :: (data: *CompilationData, argument: *Code_Node) -> bool {
+IsMemoryObjectDeclarationArgument :: (data: *CompilationData, argument_: *Code_Node) -> bool {
+   argument := SkipScopeAccess(argument_);
    if (argument.kind == .IDENT) return table_contains(*data.pointerParameters, (cast(*Code_Ident) argument).resolved_declaration);
    if (argument.kind != .UNARY_OPERATOR || (cast(*Code_Unary_Operator) argument).operator_type != #char "*") return false;
 
-   subexpression := (cast(*Code_Unary_Operator) argument).subexpression;
+   subexpression := SkipScopeAccess((cast(*Code_Unary_Operator) argument).subexpression);
    if (subexpression.kind != .IDENT) return false;
 
    ci := cast(*Code_Ident) subexpression;
@@ -13941,6 +14450,7 @@ GetMemberPath :: (tis: *Type_Info_Struct, memberName: string) -> [] int, Type_In
 
       innerPath, member := GetMemberPath(cast(*Type_Info_Struct) it.type, memberName);
       if (innerPath.count == 0) continue;
+      if (!MemberUsingBringsName(tis, it, memberName)) continue;
 
       path := NewArray(innerPath.count + 1, int);
       path[0] = it_index;
@@ -13949,6 +14459,38 @@ GetMemberPath :: (tis: *Type_Info_Struct, memberName: string) -> [] int, Type_In
    }
 
    return .[], .{};
+}
+
+// false if the filter of the using leaves the name out: using,except(name) inner: Inner;
+MemberUsingBringsName :: (tis: *Type_Info_Struct, member: Type_Info_Struct_Member, name: string) -> bool {
+   Find :: (statements: [] *Code_Node, name: string) -> *Code_Using {
+      for statements {
+         if it.kind == {
+            case .USING;
+               cu := cast(*Code_Using) it;
+               if (cu.expression.kind == .DECLARATION && (cast(*Code_Declaration) cu.expression).name == name) return cu;
+
+            case .IF;
+               taken := GetStaticIfTakenBlock(cast(*Code_If) it);
+               if (taken == null) continue;
+               cu := Find(taken.statements, name);
+               if (cu != null) return cu;
+
+            case .DIRECTIVE_INSERT;
+               expansion := (cast(*Code_Directive_Insert) it).expansion;
+               if (expansion == null) continue;
+               cu := Find(ifx expansion.kind == .BLOCK then (cast(*Code_Block) expansion).statements else .[expansion], name);
+               if (cu != null) return cu;
+         }
+      }
+      return null;
+   }
+
+   cs := GetStructDefinition(tis);
+   assert(cs != null, "the definition of struct % is not known, so what using % brings is not known", tis.name, member.name);
+   cu := Find(cs.block.statements, member.name);
+   assert(cu != null, "the using of member % of % was not found. loc: %", member.name, tis.name, GetLocationString(cs));
+   return UsingBringsName(cu, name);
 }
 
 // the types the operands of an arithmetic operator are generated as.
@@ -13974,7 +14516,7 @@ IndexPointer :: (data: *CompilationData, b: *BuilderType, addressOfPointer: SSAI
    pointerType := cast(*TypeInfoPointer) addressOfPointerType.pointerTo;
    assert(pointerType.storageClass == .PhysicalStorageBuffer, "can only index PhysicalStorageBuffer pointers. storageClass: %, loc: %", pointerType.storageClass, GetLocationString(indexNode));
 
-   pointerSSAId := Load(data, b, .{ type = ._Type, _type = pointerType }, addressOfPointer, addressOfPointerType.storageClass == .PhysicalStorageBuffer);
+   pointerSSAId := Load(data, b, .{ type = ._Type, _type = pointerType }, addressOfPointer, addressOfPointerType.storageClass);
 
    // since i set spirvShouldHaveBeenType it is now guranteed that the returned ssa id will be casted to that type no matter what.
    indexSSAId := GenerateInstructions(data, indexNode, null, b, currentFunction, .{ spirvShouldHaveBeenType = cast(*Type_Info) u64 });
@@ -14059,7 +14601,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
          return pointerSSAId, xx returnTypeIdentifier._type;
       } else {
          returnTypeIdentifier: Identifier = .{ type = ._Type, _type = jaiReturnType };
-         resultSSAId := EmitCompositeExtract(data, b, returnTypeIdentifier, baseSSAId, literalIndices.*);
+         resultSSAId := EmitCompositeExtract(data, b, returnTypeIdentifier, baseSSAId, literalIndices.*, fromVector = IsNumericVector(currentBaseSpirvType));
          array_reset(literalIndices);
          return resultSSAId, xx returnTypeIdentifier._type;
       }
@@ -14356,7 +14898,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
                if cbo.operator_type == {
                   case #char "."; {
                      loadedTypeIdentifier: Identifier = .{ type = ._Type, _type = loadFromSpirvType.pointerTo };
-                     currentBaseSSAId.* = Load(data, b, loadedTypeIdentifier, pointerSSAId, loadFromSpirvType.storageClass == .PhysicalStorageBuffer);
+                     currentBaseSSAId.* = Load(data, b, loadedTypeIdentifier, pointerSSAId, loadFromSpirvType.storageClass);
                   }
 
                   case .ARRAY_SUBSCRIPT; {
@@ -14447,7 +14989,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
    tip := cast(*TypeInfoPointer) lastAccessChainResultSpirvType;
 
    loadedTypeIdentifier: Identifier = .{ type = ._Type, _type = tip.pointerTo };
-   dereferencedSSAId := Load(data, b, loadedTypeIdentifier, lastAccessChainResultSSAId, tip.storageClass == .PhysicalStorageBuffer);
+   dereferencedSSAId := Load(data, b, loadedTypeIdentifier, lastAccessChainResultSSAId, tip.storageClass);
 
    if (spirvType != null) spirvType.* = loadedTypeIdentifier._type;
    return dereferencedSSAId;
@@ -14490,7 +15032,8 @@ IsLValueExpression :: (data: *CompilationData, node: *Code_Node) -> bool {
 }
 
 // the cpu backend of jai reads the bound of a range again in every iteration if it is a local variable (for 0..n), otherwise it is evaluated once (n - 1, s.n, a global...)
-IsRereadRangeBound :: (data: *CompilationData, node: *Code_Node) -> bool {
+IsRereadRangeBound :: (data: *CompilationData, node_: *Code_Node) -> bool {
+   node := SkipScopeAccess(node_); // 0..caller.n is 0..n
    if (node.kind != .IDENT) return false;
    ci := cast(*Code_Ident) node;
    if (table_contains(*data.usingAccesses, ci)) return false;
@@ -14542,16 +15085,21 @@ MaterializeValue :: (data: *CompilationData, b: *BuilderType, node: *Code_Node, 
    variableSSAId := GetNextSSAId(data);
    WriteSingleInstruction(data.generalBuilder, .Variable, GetSSAId(data, .{ type = ._Type, _type = pointerType }), variableSSAId, storageClass);
    NoteBufferPointerDeclaration(data, variableSSAId, pointerType);
-   WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .Store, variableSSAId, valueSSAId);
+   Store(data, b, variableSSAId, valueSSAId, storageClass, valueType);
 
    return variableSSAId, pointerType;
 }
 
-EmitCompositeExtract :: (data: *CompilationData, b: *BuilderType, returnTypeIdentifier: Identifier, baseSSAId: SSAId, indices: [] int) -> SSAId {
+// fromVector: the base is a vector and not a struct or an array. a bool in a vector is a bool, in a struct it is a u8 (see GetMemoryType)
+EmitCompositeExtract :: (data: *CompilationData, b: *BuilderType, returnTypeIdentifier: Identifier, baseSSAId: SSAId, indices: [] int, fromVector := false) -> SSAId {
    resultSSAId := GetNextSSAId(data);
    operands: [..] Any;
 
-   array_add(*operands, GetSSAId(data, returnTypeIdentifier));
+   isBoolInMemory := !fromVector && IsBoolOrBoolVector(returnTypeIdentifier._type);
+   elementTypeIdentifier := returnTypeIdentifier;
+   if (isBoolInMemory) elementTypeIdentifier._type = GetMemoryType(returnTypeIdentifier._type);
+
+   array_add(*operands, GetSSAId(data, elementTypeIdentifier));
    array_add(*operands, resultSSAId);
    array_add(*operands, baseSSAId);
 
@@ -14560,7 +15108,16 @@ EmitCompositeExtract :: (data: *CompilationData, b: *BuilderType, returnTypeIden
    }
 
    WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .CompositeExtract, .. operands);
+   if (isBoolInMemory) return ConvertBoolFromMemory(data, b, resultSSAId, returnTypeIdentifier._type);
    return resultSSAId;
+}
+
+// a struct or an array from its members. not for vectors
+EmitStructOrArray :: (data: *CompilationData, b: *BuilderType, type: *Type_Info, values: [] SSAId, valueTypes: [] *Type_Info) -> SSAId {
+   assert(values.count == valueTypes.count && !IsNumericVector(type));
+   members := NewArray(values.count, SSAId,, temp);
+   for values  members[it_index] = ConvertBoolToMemory(data, b, it, valueTypes[it_index]);
+   return EmitValue(data, b, .CompositeConstruct, type, ..members);
 }
 
 EmitAccessChain :: (data: *CompilationData, b: *BuilderType, returnTypeIdentifier: Identifier, baseSSAId: SSAId, indices: [] SSAId) -> SSAId {
@@ -14599,8 +15156,9 @@ ArrayReverse :: (array: [] $T) {
 GetStructOfMemberDeclaration :: (declaration: *Code_Declaration) -> *Type_Info_Struct {
    if (memberDeclarationStructs.count == 0) {
       for cs, tis: structDefinitions {
-         for cs.block.statements {
-            declaration := GetMemberDeclaration(it);
+         // the members of the block are also the ones that are there because of using, they belong to the struct that declares them
+         for GetStructMembers(tis) {
+            declaration := GetMemberDeclaration(cs, it.name);
             if (declaration != null) table_set(*memberDeclarationStructs, declaration, tis);
          }
       }
@@ -14614,19 +15172,19 @@ memberDeclarationStructs: Table(*Code_Declaration, *Type_Info_Struct);
 
 //
 // using x; brings the members of x in scope. the compiler resolves an identifier to the declaration of the member, but it doesnt say through which using.
-// the innermost using in scope whose struct has the member is the one (two usings that have the same member are an error in jai).
+// the innermost using in scope that brings the declaration is the one (two usings that bring the same name are an error in jai).
 // the identifier is then generated as x.member.
 // using on parameters is not supported, the compiler doesnt mark the parameters that are using.
 //
 GetUsingAccess :: (data: *CompilationData, ident: *Code_Ident, memberOf: *Type_Info_Struct) -> *Code_Binary_Operator {
-   for < base: data.usingStack {
-      baseType := GetNodeType(base);
+   for < using_: data.usingStack {
+      baseType := GetNodeType(using_.base);
       if (baseType.type == TYPE_INFO_POINTER_TAG) baseType = (cast(*TypeInfoPointer) baseType).pointerTo;
       if (baseType.type == TYPE_INFO_DECORATIONLESS_COPY_OF_STRUCT_TAG) baseType = (cast(*TypeInfoDecorationlessCopyOfStruct) baseType).copyOf;
       if (baseType.type != .STRUCT) continue;
 
-      path, member := GetMemberPath(cast(*Type_Info_Struct) baseType, ident.name);
-      if (path.count == 0) continue;
+      if (GetDeclarationOfMember(cast(*Type_Info_Struct) baseType, ident.name) != ident.resolved_declaration) continue;
+      if (!UsingBringsName(using_.node, ident.name)) continue;
 
       right := New(Code_Ident);
       right.* = ident.*;
@@ -14636,13 +15194,66 @@ GetUsingAccess :: (data: *CompilationData, ident: *Code_Ident, memberOf: *Type_I
       access.kind = .BINARY_OPERATOR;
       access.type = ident.type;
       access.operator_type = #char ".";
-      access.left = base;
+      access.left = using_.base;
       access.right = right;
       return access;
    }
 
    assert(false, "% is a member of % that is in scope because of using, but it is not a using statement in the shader. using on parameters is not supported because the jai compiler doesnt mark the parameters that are using. loc: %", ident.name, memberOf.name, GetLocationString(ident));
    return null;
+}
+
+// the declaration that x.name is, for an x of this struct. it can be in a member that is marked with using
+GetDeclarationOfMember :: (tis: *Type_Info_Struct, name: string) -> *Code_Declaration {
+   path := GetMemberPath(tis, name);
+   if (path.count == 0) return null;
+
+   owner := tis;
+   for 0..path.count - 2  owner = cast(*Type_Info_Struct) GetStructMembers(owner)[path[it]].type;
+   cs := GetStructDefinition(owner);
+   return ifx cs != null then GetMemberDeclaration(cs, name) else null;
+}
+
+// using,only(a, b) and using,except(a, b)
+UsingBringsName :: (cu: *Code_Using, name: string) -> bool {
+   if cu.filter_type == {
+      case .NONE;    return true;
+      case .ONLY;    return array_find(GetUsingFilterNames(cu), name);
+      case .EXCEPT;  return !array_find(GetUsingFilterNames(cu), name);
+   }
+
+   assert(false, "using,map is not supported. loc: %", GetLocationString(cu));
+   return false;
+}
+
+GetUsingFilterNames :: (cu: *Code_Using) -> [] string {
+   node := cu.filter_expression;
+   while true {
+      if node.kind == {
+         case .CAST;
+            node = (cast(*Code_Cast) node).expression; // [N] string to [] string
+            continue;
+
+         case .IDENT;
+            declaration := (cast(*Code_Ident) node).resolved_declaration;
+            if (declaration != null && (declaration.flags & .IS_CONSTANT) && declaration.expression != null) {
+               node = declaration.expression;
+               continue;
+            }
+      }
+      break;
+   }
+
+   literal := cast(*Code_Literal) node;
+   assert(node.kind == .LITERAL && literal.value_type == .ARRAY, "the names of a using have to be written in it (using,except(a, b)) or be a constant array of strings, what a #run gives is not known. loc: %", GetLocationString(cu));
+
+   names := NewArray(literal.array_literal_info.array_members.count, string);
+   for literal.array_literal_info.array_members {
+      name := cast(*Code_Literal) it;
+      assert(it.kind == .LITERAL && name.value_type == .STRING, "the names of a using have to be string literals. loc: %", GetLocationString(cu));
+      names[it_index] = name._string;
+   }
+   return names;
 }
 
 //
@@ -14759,6 +15370,16 @@ GetSmallestScalarSize :: (type_: *Type_Info) -> s64 {
    return 0;
 }
 
+DoesTypeContainBool :: (type_: *Type_Info) -> bool {
+   type := UnwindVariantsAllTheWay(GetDecoratedType(type_));
+   if (IsBoolOrBoolVector(type)) return true;
+   if (type.type == .ARRAY && (cast(*Type_Info_Array) type).array_type == .FIXED) return DoesTypeContainBool((cast(*Type_Info_Array) type).element_type);
+   if (type.type != .STRUCT) return false;
+
+   for GetStructMembers(cast(*Type_Info_Struct) type)  if (DoesTypeContainBool(it.type)) return true;
+   return false;
+}
+
 DoesTypeContainUnion :: (type_: *Type_Info) -> bool {
    type := UnwindVariantsAllTheWay(GetDecoratedType(type_));
    if (IsUnion(type)) return true;
@@ -14799,14 +15420,19 @@ CodeTaggedUnionBinding :: struct {
    declaration: *Code_Declaration;
 }
 
-// the declaration in a statement of the block of a struct. null if it isnt one
-GetMemberDeclaration :: (statement: *Code_Node) -> *Code_Declaration {
-   if (statement.kind == .DECLARATION) return cast(*Code_Declaration) statement;
-   if (statement.kind != .TAGGED_UNION_BINDING) return null;
+// the declaration of a member of a struct, also one that is in the struct because of using. null if there is none.
+// the members of the block are in the block no matter how they are declared (a: T, a, b: T, using a: T, in an #if or an #insert), but the ones with a tag are only in the statements.
+GetMemberDeclaration :: (cs: *Code_Struct, name: string) -> *Code_Declaration {
+   for cs.block.members  if (it.kind == .DECLARATION && it.name == name) return cast(*Code_Declaration) it;
 
-   declaration := (cast(*CodeTaggedUnionBinding) statement).declaration;
-   assert(declaration != null && declaration.kind == .DECLARATION, "the layout of the tagged union bindings has changed in the jai compiler, see CodeTaggedUnionBinding. loc: %", GetLocationString(statement));
-   return declaration;
+   for statement: cs.block.statements {
+      if (statement.kind != .TAGGED_UNION_BINDING) continue;
+      declaration := (cast(*CodeTaggedUnionBinding) statement).declaration;
+      assert(declaration != null && declaration.kind == .DECLARATION, "the layout of the tagged union bindings has changed in the jai compiler, see CodeTaggedUnionBinding. loc: %", GetLocationString(statement));
+      if (declaration.name == name) return declaration;
+   }
+
+   return null;
 }
 
 //
@@ -14969,7 +15595,7 @@ LoadFromUnion :: (data: *CompilationData, b: *BuilderType, type: *Type_Info, add
       assert(address.offset % address.unit == 0 && size % address.unit == 0, "a scalar in a union is not aligned (#no_padding?), this is not supported");
       if (size == address.unit) {
          unitPointer := GetUnionUnitPointer(data, b, address, address.offset / address.unit);
-         return Load(data, b, .{ type = ._Type, _type = GetUnsignedType(address.unit) }, unitPointer, false);
+         return Load(data, b, .{ type = ._Type, _type = GetUnsignedType(address.unit) }, unitPointer, SpvStorageClass.Function);
       }
 
       partSize := ifx size / address.unit > 4 then size / 2 else address.unit;
@@ -14983,6 +15609,13 @@ LoadFromUnion :: (data: *CompilationData, b: *BuilderType, type: *Type_Info, add
 
    parts: [..] SSAId;
    parts.allocator = temp;
+   partTypes: [..] *Type_Info;
+   partTypes.allocator = temp;
+
+   Part :: (partType: *Type_Info, bytes: s64, caller := #scope_caller) #expand {
+      array_add(*caller.parts, LoadFromUnion(caller.data, caller.b, partType, At(caller.address, bytes)));
+      array_add(*caller.partTypes, partType);
+   }
 
    info, isNumeric := GetNumericInfo(type);
    if (isNumeric) {
@@ -15009,18 +15642,18 @@ LoadFromUnion :: (data: *CompilationData, b: *BuilderType, type: *Type_Info, add
       tia := cast(*Type_Info_Array) UnwindVariantsAllTheWay(type); // also a matrix, it is an array of its columns
       if tia.array_type == {
          case .FIXED;
-            for 0..tia.array_count - 1  array_add(*parts, LoadFromUnion(data, b, tia.element_type, At(address, it * tia.element_type.runtime_size)));
+            for 0..tia.array_count - 1  Part(tia.element_type, it * tia.element_type.runtime_size);
          case .VIEW;
-            array_add(*parts, LoadFromUnion(data, b, cast(*Type_Info) s64, address));
-            array_add(*parts, LoadFromUnion(data, b, GetPointerType(tia.element_type, .PhysicalStorageBuffer), At(address, 8)));
+            Part(cast(*Type_Info) s64, 0);
+            Part(GetPointerType(tia.element_type, .PhysicalStorageBuffer), 8);
          case; assert(false, "array type: %", tia.array_type);
       }
-      return EmitValue(data, b, .CompositeConstruct, type, .. parts);
+      return EmitStructOrArray(data, b, type, parts, partTypes);
    }
 
    assert(memoryType.type == .STRUCT, "a % cant be in a union", TypeName(type));
-   for GetSpirvStructMembers(cast(*Type_Info_Struct) memoryType)  array_add(*parts, LoadFromUnion(data, b, GetSpirvMemberType(type, it), At(address, it.offset_in_bytes)));
-   return EmitValue(data, b, .CompositeConstruct, type, .. parts);
+   for GetSpirvStructMembers(cast(*Type_Info_Struct) memoryType)  Part(GetSpirvMemberType(type, it), it.offset_in_bytes);
+   return EmitStructOrArray(data, b, type, parts, partTypes);
 }
 
 UnionUnit :: struct {
@@ -15048,7 +15681,7 @@ GetUnionUnits :: (data: *CompilationData, b: *BuilderType, valueSSAId: SSAId, ty
    }
 
    Part :: (partType: *Type_Info, index: s64, partOffset: s64, caller := #scope_caller) #expand {
-      partSSAId := EmitCompositeExtract(caller.data, caller.b, .{ type = ._Type, _type = partType }, caller.valueSSAId, .[index]);
+      partSSAId := EmitCompositeExtract(caller.data, caller.b, .{ type = ._Type, _type = partType }, caller.valueSSAId, .[index], fromVector = IsNumericVector(caller.type));
       GetUnionUnits(caller.data, caller.b, partSSAId, partType, caller.offset + partOffset, caller.unit, caller.units);
    }
 
@@ -15098,7 +15731,7 @@ StoreToUnion :: (data: *CompilationData, b: *BuilderType, address: UnionAddress,
 
    for units {
       unitPointer := GetUnionUnitPointer(data, b, address, it.index);
-      Store(data, b, unitPointer, it.ssaId, false, GetUnsignedType(address.unit));
+      Store(data, b, unitPointer, it.ssaId, SpvStorageClass.Function, GetUnsignedType(address.unit));
    }
 }
 
@@ -15370,7 +16003,7 @@ GetComparisonOp :: (type: Operator_Type, kind: NumericKind) -> SpvOp {
          }
    }
 
-   assert(false, "not yet implemented! operator: %, kind: %", type, kind);
+   assert(false, "operator % of a % is not supported", OperatorToString(type), kind);
    return 0;
 }
 
