@@ -40,7 +40,7 @@ class G:
         if k<=2: return '(%s %s %s)'%(s.e(t,d-1),R.choice('+-*'),s.e(t,d-1))
         if k==3: return '(%s %s %s)'%(s.e(t,d-1),R.choice('&|^'),s.e(t,d-1))
         if k==4: return '(%s %s ((%s & 7) + 3))'%(s.e(t,d-1),R.choice('/%'),s.e(t,d-1))
-        if k==5: return '(%s %s (%s & %d))'%(s.e(t,d-1),R.choice(['<<','>>']),s.e(t,d-1),bits(t)-1)
+        if k==5: return '(%s %s (%s & %d))'%(s.e(t,d-1),R.choice(['<<','>>','<<<','>>>']),s.e(t,d-1),bits(t)-1)
         if k==6: return '(ifx %s then %s else %s)'%(s.b(d-1),s.e(t,d-1),s.e(t,d-1))
         if k==7 or k==8:
             f=R.choice(IT); return '(cast,no_check(%s) %s)'%(t,s.e(f,d-1))
@@ -76,9 +76,9 @@ class G:
             if k<=4:
                 t=R.choice(IT+['bool','f32']); v=s.new(); x=s.e(t,3); s.vars.append((v,t,False)); return [p+'%s: %s = %s;'%(v,t,x)]
             if k<=6:
-                t=R.choice(IT); l=s.lvals(t)
+                t=R.choice(IT+['bool']); l=s.lvals(t)
                 if not l: return [p+s.out()]
-                op=R.choice(['=','+=','-=','*=','^=','|=','&='])
+                op=R.choice(['=','&&=','||='] if t=='bool' else ['=','+=','-=','*=','^=','|=','&=','<<<=','>>>='])
                 return [p+'%s %s %s;'%(R.choice(l),op,s.e(t,3))]
             if k<=8:
                 r=[p+'if %s {'%s.b(2)]+s.block(ind+1,R.randint(1,3))

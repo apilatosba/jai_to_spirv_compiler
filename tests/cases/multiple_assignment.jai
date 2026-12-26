@@ -17,6 +17,9 @@ AOuter :: struct { inner: [2] AInner; using color: f32x4; }
 AUserType :: struct { x: s32; }
 operator + :: (a: AUserType, b: s32) -> AUserType { return .{ a.x + b }; }
 
+MLogical :: (data: *TestData, id: s32, value: bool) -> bool { Out(data, id); return value; }
+MLogicalTwo :: (data: *TestData) -> bool, bool { Out(data, 5); return data.yes, data.no; }
+
 #scope_export
 
 aShared: [4] s32; @workgroup
@@ -223,10 +226,36 @@ MultipleAssignment_Logical :: (data: *TestData) {
    a, b := data.yes, data.no;
    a, b &&= data.no, data.yes;
    Out(data, a);
-} @compileerror @"LOGICAL_AND_ASSIGN is not supported in a shader"
+   Out(data, b);
+   a, b ||= data.yes, data.no;
+   Out(data, a);
+   Out(data, b);
+   a, a &&= data.no, data.yes;
+   Out(data, a);
+   a, a ||= data.yes, data.no;
+   Out(data, a);
+} @gputest
+
+// every value is evaluated, it only short circuits with one target
+MultipleAssignment_LogicalDoesntShortCircuit :: (data: *TestData) {
+   a, b := data.no, data.yes;
+   a, b &&= MLogical(data, 1, true), MLogical(data, 2, false);
+   Out(data, a);
+   Out(data, b);
+   a, b ||= MLogical(data, 3, true), MLogical(data, 4, false);
+   Out(data, a);
+   Out(data, b);
+   a, b &&= MLogicalTwo(data);
+   Out(data, a);
+   Out(data, b);
+} @gputest
 
 MultipleAssignment_Rotate :: (data: *TestData) {
    a := data.i[1]; b := data.i[2];
    a, b <<<= 1, 2;
    Out(data, a);
-} @compileerror @"ROTATE_LEFT_ASSIGN is not supported in a shader"
+   Out(data, b);
+   a, b >>>= data.i[3];
+   Out(data, a);
+   Out(data, b);
+} @gputest

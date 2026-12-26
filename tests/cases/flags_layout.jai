@@ -227,7 +227,7 @@ FlagsLayout_M22 :: (data: *TestData) {
    b = false;
    b &&= LSIDE(*k);
    Out(data, k);
-} @compileerror @"operator LOGICAL_AND_ASSIGN is not supported in a shader"
+} @gputest
 
 FlagsLayout_M23 :: (data: *TestData) {
    Out(data, !data.i[0]);

@@ -72,7 +72,7 @@ StructOperators_L9 :: (data: *TestData) {
 StructOperators_L10 :: (data: *TestData) {
    x := data.u[3];
    Out(data, x <<< 3);
-} @compileerror @"operator ROTATE_LEFT is not supported in a shader"
+} @gputest
 
 StructOperators_L11 :: (data: *TestData) {
    a: KV;

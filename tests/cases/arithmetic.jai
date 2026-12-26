@@ -2,6 +2,20 @@
 
 #scope_file
 
+ARotate :: (data: *TestData, x: $T, n: $N) {
+   Out(data, cast(s64) (x <<< n));
+   Out(data, cast(s64) (x >>> n));
+}
+ALogical :: (data: *TestData, id: s32, value: bool) -> bool { Out(data, id); return value; }
+AIndex :: (data: *TestData, i: s32) -> s32 { Out(data, 100 + i); return i; }
+ARightChanges :: (i: *s32) -> bool { i.* += 1; return true; }
+ABools :: struct { a: bool; b: [3] bool; v: bool3; }
+AFlags :: enum_flags u32 { A; B; C; }
+AROTATE_U32 : u32 : 0x80000005;
+AROTATE_U8  : u8  : 0x83;
+AROTATE_S32 : s32 : -5;
+AROTATED_COUNT :: AROTATE_U32 <<< 1;
+
 #scope_export
 
 Arithmetic_O1 :: (data: *TestData) {
@@ -67,9 +81,7 @@ Arithmetic_O7 :: (data: *TestData) {
    Out(data, data.yes & data.no);
    Out(data, data.yes | data.no);
    Out(data, data.yes ^ data.yes);
-   Out(data, data.i[5] <<< 30);
-   Out(data, data.ub8[0] >>> 1 == 126);
-} @compileerror @"operator ROTATE_LEFT is not supported in a shader"
+} @compileerror @"operator & of bool is not supported"
 
 Arithmetic_O12 :: (data: *TestData) {
    data.no = data.i[3] > 2;
@@ -231,4 +243,135 @@ Arithmetic_E8 :: (data: *TestData) {
    Out(data, data.ubig >> (s * 4));
    Out(data, data.l[1] << s * 8);
    Out(data, cast(s32) (data.ub8[3] << s));
+} @gputest
+
+// the bits are rotated (also the sign), and the amount wraps around the bit size
+Arithmetic_RotateSizes :: (data: *TestData) {
+   for n: s32.[0, 1, 7, 8, 9, 15, 16, 31, 32, 33, 63, 64, 65, 300] {
+      ARotate(data, data.small + 5, n);
+      ARotate(data, data.ubig - 6, n);
+   }
+   for n: s32.[0, 1, 7, 8, 9, 300] {
+      ARotate(data, data.b8[1], n);
+      ARotate(data, data.ub8[2], n);
+      ARotate(data, data.n[3], n);
+      ARotate(data, data.uw16[5], n);
+      ARotate(data, data.w16[1], n);
+   }
+} @gputest
+
+Arithmetic_Rotate64 :: (data: *TestData) {
+   for n: s32.[0, 1, 31, 32, 33, 63, 64, 65, 300] {
+      Out(data, data.l[1] <<< n);
+      Out(data, (data.l[1] - 7) >>> n);
+      Out(data, (data.ulbig - 9) <<< n);
+      Out(data, (data.ulbig - 9) >>> n);
+   }
+} @gputest
+
+// x <<< -1 is x >>> 1. the amount can be of any integer type
+Arithmetic_RotateNegativeAndAmountTypes :: (data: *TestData) {
+   for data.n {
+      ARotate(data, data.i[5], it);
+      ARotate(data, data.ub8[1], it);
+   }
+   ARotate(data, data.i[5], data.b8[1]);
+   ARotate(data, data.i[5], data.ub8[1]);
+   ARotate(data, data.i[5], data.uw16[3]);
+   ARotate(data, data.i[5], data.l[2]);
+   ARotate(data, data.ub8[3], data.ulbig);
+   ARotate(data, data.i[5], data.ubig);
+   ARotate(data, data.i[5], data.small);
+   Out(data, data.l[3] <<< data.b8[2]);
+   Out(data, data.l[3] >>> data.ub8[2]);
+} @gputest
+
+Arithmetic_RotateAssign :: (data: *TestData) {
+   u := data.u[5];
+   u <<<= 30;
+   Out(data, u);
+   u >>>= data.n[3];
+   Out(data, u);
+   data.ub8[1] <<<= 3;
+   data.b8[AIndex(data, 2)] >>>= AIndex(data, 1);
+   data.w16[1] <<<= data.i[9];
+   data.ulbig -= 77;
+   data.ulbig >>>= data.i[12];
+   s := data.b8[1];
+   s <<<= data.i[15] * 20;
+   Out(data, s);
+} @gputest
+
+Arithmetic_RotateConstants :: (data: *TestData) {
+   Out(data, AROTATE_U32 <<< 1);
+   Out(data, AROTATE_U32 >>> 33);
+   Out(data, cast(u32) (AROTATE_U8 <<< 9));
+   Out(data, cast(u32) (AROTATE_U8 >>> 1));
+   Out(data, AROTATE_S32 >>> 1);
+   Out(data, AROTATE_S32 <<< 32);
+   Out(data, 5 <<< 63);
+   Out(data, 6 >>> 1);
+   a: [AROTATED_COUNT] s32;
+   Out(data, a.count);
+   Out(data, data.i[5] <<< 30);
+   Out(data, cast(u32) (data.ub8[0] >>> 1));
+   if data.i[11] == { case xx AROTATED_COUNT; Out(data, 1); case; Out(data, 2); }
+} @gputest
+
+Arithmetic_RotateEnum :: (data: *TestData) {
+   f := AFlags.B;
+   f = f <<< data.i[1];
+   Out(data, f == .C);
+   f >>>= 2;
+   Out(data, cast(u32) f);
+} @gputest
+
+// the right side is only evaluated if it is needed, the left side is evaluated once and first
+Arithmetic_LogicalAssign :: (data: *TestData) {
+   b := data.yes;
+   b &&= ALogical(data, 1, true);   Out(data, b);
+   b &&= ALogical(data, 2, false);  Out(data, b);
+   b &&= ALogical(data, 3, true);   Out(data, b);
+   b ||= ALogical(data, 4, false);  Out(data, b);
+   b ||= ALogical(data, 5, true);   Out(data, b);
+   b ||= ALogical(data, 6, true);   Out(data, b);
+   b &&= data.i[3] > 2 && ALogical(data, 7, true);  Out(data, b);
+   b &&= !(data.i[3] > 2) || data.no;               Out(data, b);
+} @gputest
+
+Arithmetic_LogicalAssignMemory :: (data: *TestData) {
+   s: ABools;
+   s.a ||= data.yes;
+   s.b[AIndex(data, 1)] ||= ALogical(data, 1, true);
+   s.b[AIndex(data, 1)] ||= ALogical(data, 2, true);
+   s.b[AIndex(data, 2)] &&= ALogical(data, 3, true);
+   s.v.y ||= s.b[1];
+   Out(data, s.a); Out(data, s.b[0]); Out(data, s.b[1]); Out(data, s.b[2]); Out(data, s.v.x); Out(data, s.v.y);
+   p := cast(*ABools) data.memory;
+   p.a ||= data.yes;
+   p.b[data.i[2]] ||= p.a;
+   p.a &&= data.no;
+   data.no ||= p.b[2];
+   data.yes &&= p.a;
+} @gputest
+
+Arithmetic_LogicalAssignInLoop :: (data: *TestData) {
+   any := false;
+   all := true;
+   for data.i {
+      any ||= it == 3;
+      all &&= it < 5;
+      if any && !all { Out(data, it); break; }
+      any &&= ifx it == 4 then ALogical(data, it, false) else true;
+   }
+   Out(data, any);
+   Out(data, all);
+} @gputest
+
+// the right side changes the index of the left side, the address is evaluated before it
+Arithmetic_LogicalAssignChangesTarget :: (data: *TestData) {
+   s: ABools;
+   i := data.i[1];
+   s.b[i] ||= ARightChanges(*i);
+   Out(data, i); Out(data, s.b[1]); Out(data, s.b[2]);
 } @gputest

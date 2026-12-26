@@ -8620,6 +8620,8 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
       case #char "^";         #through;
       case .SHIFT_LEFT;       #through;
       case .SHIFT_RIGHT;      #through;
+      case .ROTATE_LEFT;      #through;
+      case .ROTATE_RIGHT;     #through;
       case #char "/";         #through;
       case #char "*";         #through;
       case #char "-";         #through;
@@ -8695,7 +8697,9 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
       case .BITWISE_OR_ASSIGN;   #through;
       case .BITWISE_XOR_ASSIGN;  #through;
       case .SHIFT_LEFT_ASSIGN;   #through;
-      case .SHIFT_RIGHT_ASSIGN; {
+      case .SHIFT_RIGHT_ASSIGN;  #through;
+      case .ROTATE_LEFT_ASSIGN;  #through;
+      case .ROTATE_RIGHT_ASSIGN; {
          assert(cbo.left.kind == .IDENT ||
                (cbo.left.kind == .BINARY_OPERATOR && cbo.left.(*Code_Binary_Operator).operator_type == #char ".") ||
                (cbo.left.kind == .BINARY_OPERATOR && cbo.left.(*Code_Binary_Operator).operator_type == .ARRAY_SUBSCRIPT) ||
@@ -8714,6 +8718,34 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
          valueSSAId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
          resultSSAId := StoreCompoundAssignment(data, function, target, valueSSAId, valueType, cbo);
          RETURN(resultSSAId, null);
+      }
+
+      // jai short circuits these like && and ||: in a[F()] &&= G(); F is called first, and G is called only if a[F()] is true.
+      //    if  target  target = right;    // &&=
+      //    if !target  target = right;    // ||=
+      // the ones with more than one target dont short circuit, see StoreCompoundAssignment.
+      case .LOGICAL_AND_ASSIGN; #through;
+      case .LOGICAL_OR_ASSIGN; {
+         boolType := cast(*Type_Info) bool;
+         target := GenerateCompoundAssignmentTarget(data, cbo.left, general, function, currentFunction);
+
+         rightLabelSSAId := GetNextSSAId(data);
+         mergeLabelSSAId := GetNextSSAId(data);
+
+         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .SelectionMerge, mergeLabelSSAId, SpvSelectionControlMask.MaskNone);
+         if (cbo.operator_type == .LOGICAL_AND_ASSIGN) {
+            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .BranchConditional, target.valueSSAId, rightLabelSSAId, mergeLabelSSAId);
+         } else {
+            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .BranchConditional, target.valueSSAId, mergeLabelSSAId, rightLabelSSAId);
+         }
+
+         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, rightLabelSSAId);
+         rightSSAId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = boolType });
+         Store(data, function, target.addressSSAId, rightSSAId, target.addressType.storageClass, boolType);
+         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, mergeLabelSSAId);
+
+         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, mergeLabelSSAId);
+         return 0;
       }
 
       // there is a problem with this. i assume that this is assignment operator. but it is not always one. i mean a little different sometimes.
@@ -10170,7 +10202,7 @@ GenerateCompoundAssignmentTarget :: (data: *CompilationData, node: *Code_Node, g
 GetCompoundAssignmentValueType :: (leftType: *Type_Info, rightType: *Type_Info, operatorType: Operator_Type, node: *Code_Node) -> *Type_Info {
    if (leftType.type == TYPE_INFO_POINTER_TAG) return cast(*Type_Info) u64;
    binaryOperator := GetOperatorFromCompoundAssignment(operatorType, node);
-   if (binaryOperator == .SHIFT_LEFT || binaryOperator == .SHIFT_RIGHT) return leftType;
+   if (IsShiftOrRotate(binaryOperator)) return leftType;
 
    leftInfo, leftIsNumeric := GetNumericInfo(leftType);
    rightInfo, rightIsNumeric := GetNumericInfo(rightType);
@@ -10190,6 +10222,10 @@ StoreCompoundAssignment :: (data: *CompilationData, function: *BuilderType, targ
       assert(target.valueType != null && target.valueType.type == TYPE_INFO_POINTER_TAG, "loc: %", GetLocationString(cbo));
       resultSSAId = OffsetPointer(data, function, target.valueSSAId, cast(*TypeInfoPointer) target.valueType, valueSSAId, cbo.operator_type == .MINUS_ASSIGN, cbo);
       resultType = target.valueType;
+   } else if (cbo.operator_type == .LOGICAL_AND_ASSIGN || cbo.operator_type == .LOGICAL_OR_ASSIGN) {
+      // a, b &&= F(), G(); jai calls both, like it does for the other compound assignments. (b &&= G(); short circuits, it doesnt come here)
+      resultType = cast(*Type_Info) bool;
+      resultSSAId = EmitValue(data, function, ifx cbo.operator_type == .LOGICAL_AND_ASSIGN then SpvOp.LogicalAnd else .LogicalOr, resultType, target.valueSSAId, valueSSAId);
    } else {
       resultSSAId = DoBinaryArithmetic(data, function, leftType, target.valueSSAId, valueType, valueSSAId, GetOperatorFromCompoundAssignment(cbo.operator_type, cbo), cbo, spirvType = *resultType);
       assert(resultType != null, "loc: %", GetLocationString(cbo));
@@ -11082,6 +11118,11 @@ ConvertValue :: (data: *CompilationData, b: *BuilderType, ssaId: SSAId, fromType
    return DoCast(data, b, toType, fromType, ssaId, node);
 }
 
+// the type of the amount has nothing to do with the type of the value in these
+IsShiftOrRotate :: (type: Operator_Type) -> bool {
+   return type == .SHIFT_LEFT || type == .SHIFT_RIGHT || type == .ROTATE_LEFT || type == .ROTATE_RIGHT;
+}
+
 // *, +, -, /, %
 // any binary operator that has this spirv signature:
 //    <id>          <id>      <id>        <id>
@@ -11090,7 +11131,7 @@ DoBinaryArithmetic :: (data: *CompilationData, b: *BuilderType, leftType: *Type_
    // broadcasting. spirv has no instructions that take a vector and a scalar (except OpVectorTimesScalar), so the scalar is made into a vector:
    //    v + s   ->   v + .{ s, s, s }
    // the scalar must already be of the component type of the vector, see GetArithmeticOperandTypes.
-   if (operatorType != .SHIFT_LEFT && operatorType != .SHIFT_RIGHT) {
+   if (!IsShiftOrRotate(operatorType)) {
       leftInfo, leftIsNumeric := GetNumericInfo(leftType);
       rightInfo, rightIsNumeric := GetNumericInfo(rightType);
 
@@ -11127,6 +11168,29 @@ DoBinaryArithmetic :: (data: *CompilationData, b: *BuilderType, leftType: *Type_
             return DoBinaryArithmetic(data, b, vectorType, vectorId, vectorType, broadcastSSAId, operatorType, node, spirvType);
          }
       }
+   }
+
+   //
+   // spirv has no rotate. like jai, the bits are rotated (the sign too) and the amount wraps around the bit size: x <<< -1 is x >>> 1.
+   //    x <<< n   ->   (x << (n & (size - 1))) | (x >>,logical (-n & (size - 1)))
+   // both amounts are smaller than the size, so the shifts are always defined. if n is 0 both are x.
+   //
+   if (operatorType == .ROTATE_LEFT || operatorType == .ROTATE_RIGHT) {
+      leftInfo, leftIsNumeric := GetNumericInfo(leftType);
+      rightInfo, rightIsNumeric := GetNumericInfo(rightType);
+      assert(leftIsNumeric  && leftInfo.components  == 1 && (leftInfo.kind  == .Signed || leftInfo.kind  == .Unsigned), "can only rotate integers. type: %, loc: %", TypeName(leftType), GetLocationString(node));
+      assert(rightIsNumeric && rightInfo.components == 1 && (rightInfo.kind == .Signed || rightInfo.kind == .Unsigned), "rotate amount must be an integer. type: %, loc: %", TypeName(rightType), GetLocationString(node));
+
+      if (spirvType != null) spirvType.* = leftType;
+
+      maskSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = rightInfo.kind == .Unsigned, value._s64 = leftInfo.bitSize - 1, bitSize = rightInfo.bitSize } });
+      amountSSAId := EmitValue(data, b, .BitwiseAnd, rightType, rightId, maskSSAId);
+      oppositeSSAId := EmitValue(data, b, .BitwiseAnd, rightType, EmitValue(data, b, .SNegate, rightType, rightId), maskSSAId);
+      if (operatorType == .ROTATE_RIGHT) amountSSAId, oppositeSSAId = oppositeSSAId, amountSSAId;
+
+      highSSAId := EmitValue(data, b, .ShiftLeftLogical, leftType, leftId, amountSSAId);
+      lowSSAId := EmitValue(data, b, .ShiftRightLogical, leftType, leftId, oppositeSSAId);
+      return EmitValue(data, b, .BitwiseOr, leftType, highSSAId, lowSSAId);
    }
 
    resultSSAId := GetNextSSAId(data);
@@ -11751,6 +11815,10 @@ DetermineBinaryOperatorType :: (data: *CompilationData, node: *Code_Node) -> *Ty
       case .BITWISE_XOR_ASSIGN;  #through;
       case .SHIFT_LEFT_ASSIGN;   #through;
       case .SHIFT_RIGHT_ASSIGN;  #through;
+      case .ROTATE_LEFT_ASSIGN;  #through;
+      case .ROTATE_RIGHT_ASSIGN; #through;
+      case .LOGICAL_AND_ASSIGN;  #through;
+      case .LOGICAL_OR_ASSIGN;   #through;
       case #char "=";
          _ := DetermineCodeNodeTypes(data, cbo.left);
          rightType := DetermineCodeNodeTypes(data, cbo.right);
@@ -11770,6 +11838,8 @@ DetermineBinaryOperatorType :: (data: *CompilationData, node: *Code_Node) -> *Ty
       case #char "^"; #through;
       case .SHIFT_LEFT;       #through;
       case .SHIFT_RIGHT;      #through;
+      case .ROTATE_LEFT;      #through;
+      case .ROTATE_RIGHT;     #through;
       case .LESS_OR_EQUAL;    #through;
       case .GREATER_OR_EQUAL; #through;
       case .IS_EQUAL;         #through;
@@ -12966,6 +13036,15 @@ EvaluateConstant :: (data: *CompilationData, node: *Code_Node) -> ConstantValue,
                } else {
                   result = INT(ifx signed then cast,no_check(u64) (sa >> b) else a >> b);
                }
+            // the bits of the type are rotated, the amount wraps around (see DoBinaryArithmetic)
+            case .ROTATE_LEFT; #through;
+            case .ROTATE_RIGHT;
+               bitSize := ifx leftType.type == .INTEGER then leftType.runtime_size * 8 else 64;
+               mask := ifx bitSize == 64 then U64_MAX else (cast(u64) 1 << bitSize) - 1;
+               amount := b & cast(u64) (bitSize - 1);
+               if (cbo.operator_type == .ROTATE_RIGHT) amount = (cast(u64) bitSize - amount) & cast(u64) (bitSize - 1);
+               value := a & mask;
+               result = INT(ifx amount == 0 then value else (value << amount) | (value >> (cast(u64) bitSize - amount)));
             case #char "<";         return BOOL(ifx signed then sa < sb  else a < b), true;
             case #char ">";         return BOOL(ifx signed then sa > sb  else a > b), true;
             case .LESS_OR_EQUAL;    return BOOL(ifx signed then sa <= sb else a <= b), true;
@@ -14845,7 +14924,7 @@ MemberUsingBringsName :: (tis: *Type_Info_Struct, member: Type_Info_Struct_Membe
 // in "vector op scalar" (or "scalar op vector") the scalar is generated as the component type of the vector, so that a literal like the 2 in "v * 2"
 // becomes a constant of the right type, and then it can be broadcast. see DoBinaryArithmetic.
 GetArithmeticOperandTypes :: (leftType: *Type_Info, rightType: *Type_Info, operatorType: Operator_Type) -> left: *Type_Info, right: *Type_Info {
-   if (operatorType == .SHIFT_LEFT || operatorType == .SHIFT_RIGHT) return leftType, rightType;
+   if (IsShiftOrRotate(operatorType)) return leftType, rightType;
 
    leftInfo, leftIsNumeric := GetNumericInfo(leftType);
    rightInfo, rightIsNumeric := GetNumericInfo(rightType);
@@ -16462,6 +16541,10 @@ GetOperatorFromCompoundAssignment :: (type: Operator_Type, node: *Code_Node) -> 
       case .BITWISE_XOR_ASSIGN;  return #char "^";
       case .SHIFT_LEFT_ASSIGN;   return .SHIFT_LEFT;
       case .SHIFT_RIGHT_ASSIGN;  return .SHIFT_RIGHT;
+      case .ROTATE_LEFT_ASSIGN;  return .ROTATE_LEFT;
+      case .ROTATE_RIGHT_ASSIGN; return .ROTATE_RIGHT;
+      case .LOGICAL_AND_ASSIGN;  return .LOGICAL_AND;
+      case .LOGICAL_OR_ASSIGN;   return .LOGICAL_OR;
       case; assert(false, "% is not supported in a shader. loc: %", type, GetLocationString(node)); return 0;
    }
 }
