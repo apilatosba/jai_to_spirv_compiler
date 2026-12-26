@@ -1159,10 +1159,8 @@ IsProcedureShaderEntryPoint :: (header: *Code_Procedure_Header) -> bool {
           header.notes[0].text == COMPUTE_SHADER_NOTE_NAME;
 }
 
-// TODO
-// can you use OpConstantSampler to inline the samplers?
-// this eliminates the need of sampler heap for most use cases
-//    - apila, 02/05/26
+// samplers cant be inlined in the shader: OpConstantSampler is only for opencl (LiteralSampler needs Kernel).
+// the embedded samplers of VK_EXT_descriptor_heap need a binding and a mapping for each pipeline. use a constant index instead: samplers[SAMPLER_LINEAR_REPEAT]
 
 // a lot of bullshit happening because i cant create a type and get a handle to it in the metaprogram
 
@@ -6803,7 +6801,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             if tia.array_type == {
                case .FIXED; {
                   elementType := tia.element_type;
-                  assert(tia.element_type.type != .POINTER, "tia.element_type.type: %. known limitation: cant use pointers inside array. wrap them in a struct for now", tia.element_type.type);
+                  assert(tia.element_type.type != .POINTER, "the pointers in an array have to be TypeInfoPointer, see ConvertJaiTypeIfNecessary");
                   elementTypeIdentifier: Identifier = .{ type = ._Type, _type = GetMemoryType(elementType) };
                   WriteTypeOrVariableOrConstant(data, b, elementTypeIdentifier);
 
@@ -6823,7 +6821,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
                   // struct { count: int, data: *type };
 
                   elementType := tia.element_type;
-                  assert(tia.element_type.type != .POINTER, "tia.element_type.type: %. known limitation: cant use pointers inside array. i think i need to just idk update DetermineCodeNodeTypes().", tia.element_type.type);
+                  assert(tia.element_type.type != .POINTER, "the pointers in an array have to be TypeInfoPointer, see ConvertJaiTypeIfNecessary");
                   countMemberTypeIdentifier: Identifier = .{ type = ._Type, _type = type_info(int) };
 
                   // hardcoding PhysicalStorageBuffer just like that because im a good programmer
@@ -7327,15 +7325,11 @@ GetIndirectionLevelJaiPointer :: (type: *Type_Info) -> int {
 }
 
 //
-// known limitation:
-// if an array contains pointers then it wont work. but if you wrap the pointer in a struct and use it that way then it will work
-//    - apila, 26/04/26
-//
 // i realized couple days ago that having pointers to function pointers is not legal in spirv.
 // so this whole qualifier nonsense no more. wasted energy. correct approach is to just assume PhysicalStorageBuffer
 //          - apila, 09/06/26
 //
-// the limitation is gone, the pointers in an array are pointers to buffer memory too. (a pointer to anything else cant be stored)
+// the pointers in an array are pointers to buffer memory too. (a pointer to anything else cant be stored)
 //
 
 // structs are not converted since the member notes are sufficient
@@ -8267,11 +8261,12 @@ GenerateIdent :: (data: *CompilationData, node: *Code_Node, general: *BuilderTyp
       valueNode := declaration.expression;
       if (IsMacroCall(valueNode)) valueNode = GetMacroConstantValue(cast(*Code_Procedure_Call) valueNode);
 
+      constantType := ConvertJaiTypeIfNecessary(declaration.type, string.[]);
       identifier: Identifier;
-      identifierSSAId := GenerateInstructions(data, valueNode, general, function, currentFunction, .{ spirvShouldHaveBeenType = declaration.type }, identifierOut = *identifier);
+      identifierSSAId := GenerateInstructions(data, valueNode, general, function, currentFunction, .{ spirvShouldHaveBeenType = constantType }, identifierOut = *identifier);
 
       if (identifierOut != null) identifierOut.* = identifier;
-      RETURN(identifierSSAId, declaration.type);
+      RETURN(identifierSSAId, constantType);
    }
 
    variableIdentifier := GetVariableIdentifier(data, ci);
@@ -11652,6 +11647,11 @@ DetermineLiteralType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info
             DetermineCodeNodeTypes(data, it);
          }
       }
+
+      // (*T).[p, q] is an array of TypeInfoPointer like a variable of that type
+      type := ConvertJaiTypeIfNecessary(node.type, string.[]);
+      TableAdd(*data.codeNodeTypes, node, type);
+      return type;
    }
 
    TableAdd(*data.codeNodeTypes, node, node.type);

@@ -230,7 +230,7 @@ FresnelSchlickRoughness :: (cosTheta: f32, F0: f32x3, roughness: f32) -> f32x3 {
 // https://learnopengl.com/PBR/Lighting
 FresnelSchlick :: (cosTheta: f32, F0: f32x3) -> f32x3 {
    using spirvIntrinsics;
-   // i did this since i have not yet implemented broadcasting
+   // :broadcast
    t := pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
    return F0 + (f32x3.{1, 1, 1} - F0) * f32x3.{t, t, t};
 }

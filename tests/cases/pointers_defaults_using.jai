@@ -56,6 +56,12 @@ ED :: struct { using,only(y) a: EA; x: s32 = 88; }
 
 EMap :: (names: [] string) { #import "Basic"; for * names it.* = tprint("a_%", it.*); }
 
+PAL :: struct { k: s32; p: [2] *TestPair; }
+PAL_NULLS :: (*TestPair).[null, null];
+PAL_NULL :: cast(*TestPair) null;
+PALSum :: (p: [2] *TestPair) -> s32 { return p[0].a + p[1].a; }
+PALGive :: (data: *TestData) -> [2] *TestPair { return .[data.pairs, data.pairs + 2]; }
+
 #scope_export
 
 PointersDefaultsUsing_A1 :: (data: *TestData) {
@@ -424,3 +430,63 @@ PointersDefaultsUsing_G4 :: (data: *TestData) {
    idx = 2;
    Out(data, a);
 } @gputest
+
+// array literals of pointers
+
+PointersDefaultsUsing_PointerArrayLiteral :: (data: *TestData) {
+   a := (*TestPair).[*data.pairs[1], data.pairs + 2, null];
+   Out(data, a[0].a);
+   Out(data, a[data.i[1]].a);
+   Out(data, a[2] == null);
+   a[1].a = 77;
+   Out(data, data.pairs[2].a);
+} @gputest
+
+PointersDefaultsUsing_PointerArrayLiteralUntyped :: (data: *TestData) {
+   a: [2] *TestPair = .[data.pairs, data.pairs + 2];
+   Out(data, a[1].a);
+   a = .[data.pairs + 3, null];
+   Out(data, a[0].a);
+   Out(data, a[1] == null);
+   for a  if it Out(data, it.a);
+} @gputest
+
+PointersDefaultsUsing_PointerArrayLiteralNested :: (data: *TestData) {
+   a: [2] [2] *s32 = .[.[data.ints, data.ints + 1], .[data.ints + 2, *data.i[5]]];
+   Out(data, a[0][1].*);
+   Out(data, a[data.i[1]][data.i[1]].*);
+   a[1][0].* += 4;
+   Out(data, data.ints[2]);
+} @gputest
+
+PointersDefaultsUsing_PointerArrayLiteralInStruct :: (data: *TestData) {
+   s := PAL.{ k = 3, p = .[data.pairs + 1, data.pairs + 2] };
+   Out(data, s.k);
+   Out(data, s.p[1].a);
+   t := cast(*PAL) data.memory;
+   t.* = s;
+   Out(data, t.p[0].a);
+   t.p = .[null, null]; // the memory is compared, the addresses are not the same on the cpu
+} @gputest
+
+PointersDefaultsUsing_PointerArrayLiteralOfNulls :: (data: *TestData) {
+   a := (*TestPair).[null, null];
+   Out(data, a[0] == null && a[1] == null);
+   c := PAL_NULLS;
+   Out(data, c[1] == null);
+   p := data.pairs;
+   p = PAL_NULL;
+   Out(data, p == null);
+} @gputest
+
+PointersDefaultsUsing_PointerArrayLiteralArgument :: (data: *TestData) {
+   Out(data, PALSum(.[data.pairs + 1, data.pairs + 3]));
+   p := PALGive(data);
+   Out(data, p[1].a);
+} @gputest
+
+PointersDefaultsUsing_PointerArrayLiteralLocal :: (data: *TestData) {
+   x: s32 = 4;
+   a := (*s32).[*x, data.ints];
+   Out(data, a[0].*);
+} @compileerror @"taking the address of something in Function storage class is not allowed in"
