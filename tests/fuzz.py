@@ -9,7 +9,7 @@
 #
 # the programs of a seed are in build/fuzz/<seed>/cases.jai, and what happened is in the log next to it.
 #
-import os, random, shutil, subprocess, sys
+import os, random, re, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 PROGRAMS = 40
@@ -41,13 +41,22 @@ class G:
         if k==3: return '(%s %s %s)'%(s.e(t,d-1),R.choice('&|^'),s.e(t,d-1))
         if k==4: return '(%s %s ((%s & 7) + 3))'%(s.e(t,d-1),R.choice('/%'),s.e(t,d-1))
         if k==5: return '(%s %s (%s & %d))'%(s.e(t,d-1),R.choice(['<<','>>','<<<','>>>']),s.e(t,d-1),bits(t)-1)
-        if k==6: return '(ifx %s then %s else %s)'%(s.b(d-1),s.e(t,d-1),s.e(t,d-1))
+        if k==6:
+            f=R.randint(0,5)
+            if f==0: return '(ifx %s then %s)'%(s.b(d-1),s.e(t,d-1))
+            if f==1: return '(ifx %s %s %s else %s)'%(s.subject(t,d-1),R.choice(['<','>','<=','>=','==','!=']),s.e(t,d-1),s.e(t,d-1))
+            if f==2: return '(ifx %s%s else %s)'%(R.choice(['','!']),s.subject(t,d-1),s.e(t,d-1))
+            return '(ifx %s then %s else %s)'%(s.b(d-1),s.e(t,d-1),s.e(t,d-1))
         if k==7 or k==8:
             f=R.choice(IT); return '(cast,no_check(%s) %s)'%(t,s.e(f,d-1))
         if k==9: return '(~%s)'%s.e(t,d-1)
         if k==10 and t=='s32': return R.choice(['HA(%s, %s)','HB(%s, %s)','HM(%s, %s)'])%(s.e(t,d-1),s.e(t,d-1))
         if k==11 and t=='s32': return 'HS(FS.{a = %s, b = %s, c = %s})'%(s.e('s32',d-1),s.e('u8',d-1),s.b(d-1))
         return s.leaf(t)
+    # the condition of an ifx without then. the value of a call in it is its first argument, so that has to be of type t (HS takes a struct), and jai 0.3.003 crashes if it is a constant
+    def subject(s,t,d):
+        x=s.e(t,d)
+        return s.leaf(t) if 'HS(' in x or re.search(r'H[ABM]\(\(cast\(\w+\) \d',x) else x
     def b(s,d):
         if d<=0: 
             c=[v for v,vt,ro in s.vars if vt=='bool']

@@ -210,7 +210,7 @@ FlagsLayout_M21 :: (data: *TestData) {
    Out(data, ifx data.i[3] else data.i[5]);
    Out(data, ifx data.i[3] then data.i[5]);
    Out(data, ifx data.i[0] then data.i[5]);
-} @compileerror @"ifx without else is not supported"
+} @gputest
 
 FlagsLayout_M22 :: (data: *TestData) {
    x := data.i[1];
@@ -392,7 +392,7 @@ FlagsLayout_M41 :: (data: *TestData) {
 FlagsLayout_M42 :: (data: *TestData) {
    Out(data, ifx data.i[0] else data.i[5]);
    Out(data, ifx data.i[3] else data.i[5]);
-} @compileerror @"ifx without else is not supported"
+} @gputest
 
 FlagsLayout_M43 :: (data: *TestData) {
    x := context.thread_index;

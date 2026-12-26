@@ -1875,6 +1875,7 @@ CompilationData :: struct {
    pointerIterators:                         Table(*Code_Declaration, *Code_For); // the it of a for * loop. it is the address of the element, see the .FOR case of DetermineCodeNodeTypes
    pointerValues:                            Table(*Code_Declaration, PointerValue); // variables that are a pointer that is not stored anywhere, see PointerValue
    loopBases:                                Table(*Code_Declaration, LoopBase); // see LoopBase
+   implicitThenValues:                       Table(*Code_Node, ImplicitThenValue); // see GetImplicitThen
    unionAddresses:                           [..] UnionAddress; // see UnionAddress
    vectorParts:                              [..] VectorPart;   // see VectorPart
    matrixPointersWithLayout:                 Table(SSAId, bool); // see GetPointerWithMatrixLayout
@@ -7704,6 +7705,15 @@ GenerateInstructions :: (data: *CompilationData, node: *Code_Node, general_: *Bu
       }
    }
 
+   // the value of an ifx without then, it is already evaluated (see GetImplicitThen)
+   if (data.implicitThenValues.count > 0 && !additionalData.isLValue && lValueOut == null) {
+      implicitThen := table_find_pointer(*data.implicitThenValues, node);
+      if (implicitThen != null) {
+         implicitThen.isUsed = true;
+         RETURN(implicitThen.ssaId, implicitThen.spirvType);
+      }
+   }
+
    //
    // is there a way to trigger jai compiler on some of the code nodes?
    // like for example if there is a #run inside the shader code i want to let jai do the #run and return me the result of it
@@ -8414,6 +8424,12 @@ GenerateUnaryOperator :: (data: *CompilationData, node: *Code_Node, general: *Bu
 
       case #char "!"; #through;
       case #char "~"; {
+         // jai casts the x of !x to bool, but not if it is a constant (!5)
+         if (cuo.operator_type == #char "!") {
+            value, isConstant := EvaluateConstant(data, cuo.subexpression);
+            if (isConstant && (value.kind == .Int || value.kind == .Float)) subexpressionType = cast(*Type_Info) bool;
+         }
+
          subexpressionSSAId := GenerateInstructions(data, cuo.subexpression, general, function, currentFunction, .{ spirvShouldHaveBeenType = subexpressionType });
 
          info, isNumeric := GetNumericInfo(subexpressionType);
@@ -9532,6 +9548,66 @@ GenerateWhile :: (data: *CompilationData, node: *Code_Node, general: *BuilderTyp
    return 999999;
 }
 
+ImplicitThenValue :: struct {
+   ssaId:     SSAId;
+   spirvType: *Type_Info;
+   isUsed:    bool; // the condition used it
+}
+
+//
+// ifx x > 5 else 0;    without a then. jai doesnt give the condition but the part of it that is interesting, x (see without_then_block in how_to/025_ifx.jai, that says it is experimental).
+// the metaprogram isnt told what it is (then_block is null), so this does what jai 0.3.003 does:
+//    !x            x
+//    x > y         x, but only for one comparison: in (x > y) == z it is x > y
+//    F(x, y)       x, also if it is F(G(x)). if F has no arguments it is F()
+//    the rest      itself, a && b and cast(bool) x too
+// an implicit cast is not a part of it. the type of the ifx is known, so it is an error if this finds something of another type.
+//
+GetImplicitThen :: (ci: *Code_If) -> *Code_Node {
+   node := ci.condition;
+   comparisonFound := false;
+
+   while true {
+      node = SkipScopeAccess(node);
+      if node.kind == {
+         case .CAST;
+            cc := cast(*Code_Cast) node;
+            if (!(cc.cast_flags & .IS_IMPLICIT)) break;
+            node = cc.expression;
+
+         case .UNARY_OPERATOR;
+            cuo := cast(*Code_Unary_Operator) node;
+            if (cuo.operator_type != #char "!") break;
+            node = cuo.subexpression;
+
+         case .BINARY_OPERATOR;
+            cbo := cast(*Code_Binary_Operator) node;
+            isComparison := cbo.operator_type == #char "<" || cbo.operator_type == #char ">" || cbo.operator_type == .LESS_OR_EQUAL || cbo.operator_type == .GREATER_OR_EQUAL ||
+                            cbo.operator_type == .IS_EQUAL || cbo.operator_type == .IS_NOT_EQUAL;
+            if (!isComparison || comparisonFound) break;
+            comparisonFound = true;
+            node = cbo.left;
+
+         case .PROCEDURE_CALL;
+            cpc := cast(*Code_Procedure_Call) node;
+            if (cpc.arguments_unsorted.count == 0) break;
+
+            // it is evaluated before everything else in the condition (see GenerateIf). in F(b = x, a = G()); G is called before x is evaluated
+            first := cpc.arguments_unsorted[0].expression;
+            if (cpc.arguments_unsorted[0].name != null) {
+               for cpc.arguments_unsorted  assert(!ContainsCall(it.expression), "ifx without then is not supported if its condition has named arguments with a call in them. write the then. loc: %", GetLocationString(ci));
+            }
+            node = first;
+
+         case; break;
+      }
+   }
+
+   isTypeRight := node.kind == .LITERAL || (node.type != null && CompareType(ConvertJaiTypeIfNecessary(node.type, string.[]), ConvertJaiTypeIfNecessary(ci.type, string.[])));
+   assert(isTypeRight, "it is not clear what the value of this ifx without then is. write the then. loc: %", GetLocationString(ci));
+   return node;
+}
+
 GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData, lValueOut: *SSAId, spirvType: **Type_Info, lValueOutSpirvType: **Type_Info, identifierOut: *Identifier) -> SSAId {
    ci := cast(*Code_If) node;
 
@@ -9555,9 +9631,11 @@ GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, 
    // only the chosen branch is evaluated:
    //    result: T;
    //    if condition  result = then; else result = else;
-   if (ci.if_flags & .IS_IFX) {
+   // without else the else is the default value of the type, without then see GetImplicitThen. if it has no value (ifx a then F();) it is an if.
+   if ((ci.if_flags & .IS_IFX) && GetNodeType(node).type != .VOID) {
       resultType := GetNodeType(node);
-      assert(ci.then_block.statements.count == 1 && ci.else_block.statements.count == 1, "loc: %", GetLocationString(node));
+      assert(ci.then_block == null || ci.then_block.statements.count == 1, "the then of an ifx can only be one expression. loc: %", GetLocationString(node));
+      assert(ci.else_block == null || ci.else_block.statements.count == 1, "the else of an ifx can only be one expression. loc: %", GetLocationString(node));
 
       variableType := GetFunctionStorageClassType(resultType);
       storageClass := SpvStorageClass.Function;
@@ -9571,7 +9649,22 @@ GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, 
       );
       NoteBufferPointerDeclaration(data, resultVariableSSAId, GetPointerType(variableType, storageClass));
 
+      // like jai, the value is what it was before the condition was evaluated (F can change x in ifx F(x) else y), and it is evaluated once
+      implicitThenNode: *Code_Node;
+      implicitThen: ImplicitThenValue;
+      if (ci.then_block == null) {
+         implicitThenNode = GetImplicitThen(ci);
+         implicitThen.ssaId = GenerateInstructions(data, implicitThenNode, general, function, currentFunction, .{ spirvShouldHaveBeenType = ifx implicitThenNode.kind == .LITERAL then resultType else null }, spirvType = *implicitThen.spirvType);
+         assert(implicitThen.spirvType != null, "loc: %", GetLocationString(node));
+         TableAdd(*data.implicitThenValues, implicitThenNode, implicitThen);
+      }
+
       conditionSSAId := GenerateInstructions(data, ci.condition, general, function, currentFunction, .{ spirvShouldHaveBeenType = cast(*Type_Info) bool });
+
+      if (implicitThenNode != null) {
+         _, value := table_remove(*data.implicitThenValues, implicitThenNode);
+         assert(value.isUsed || !ContainsCall(implicitThenNode), "the value of this ifx without then has a call that would be evaluated twice. write the then. loc: %", GetLocationString(node));
+      }
 
       thenLabelSSAId := GetNextSSAId(data);
       elseLabelSSAId := GetNextSSAId(data);
@@ -9581,12 +9674,16 @@ GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, 
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .BranchConditional, conditionSSAId, thenLabelSSAId, elseLabelSSAId);
 
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, thenLabelSSAId);
-      thenSSAId := GenerateInstructions(data, ci.then_block.statements[0], general, function, currentFunction, .{ spirvShouldHaveBeenType = variableType });
+      thenSSAId: SSAId;
+      if (ci.then_block != null)  thenSSAId = GenerateInstructions(data, ci.then_block.statements[0], general, function, currentFunction, .{ spirvShouldHaveBeenType = variableType });
+      else                        thenSSAId = ConvertValue(data, function, implicitThen.ssaId, implicitThen.spirvType, variableType, node);
       Store(data, function, resultVariableSSAId, thenSSAId, SpvStorageClass.Function, variableType);
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, endLabelSSAId);
 
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Label, elseLabelSSAId);
-      elseSSAId := GenerateInstructions(data, ci.else_block.statements[0], general, function, currentFunction, .{ spirvShouldHaveBeenType = variableType });
+      elseSSAId: SSAId;
+      if (ci.else_block != null)  elseSSAId = GenerateInstructions(data, ci.else_block.statements[0], general, function, currentFunction, .{ spirvShouldHaveBeenType = variableType });
+      else                        elseSSAId = ConvertValue(data, function, GenerateDefaultValueWithPointers(data, general, function, currentFunction, resultType), resultType, variableType, node);
       Store(data, function, resultVariableSSAId, elseSSAId, SpvStorageClass.Function, variableType);
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .Branch, endLabelSSAId);
 
@@ -12283,10 +12380,9 @@ DetermineIfType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
    }
 
    if (ci.if_flags & .IS_IFX) {
-      assert(ci.then_block != null && ci.else_block != null, "ifx without else is not supported. loc: %", GetLocationString(node));
       DetermineCodeNodeTypes(data, ci.condition);
-      DetermineCodeNodeTypes(data, ci.then_block);
-      DetermineCodeNodeTypes(data, ci.else_block);
+      if (ci.then_block != null) DetermineCodeNodeTypes(data, ci.then_block);
+      if (ci.else_block != null) DetermineCodeNodeTypes(data, ci.else_block);
 
       // a pointer is a buffer pointer, a pointer to other memory cant be chosen at runtime in spirv (the branches are converted to this type, see GenerateIf and DoCast)
       type := ConvertJaiTypeIfNecessary(ci.type, string.[]);
