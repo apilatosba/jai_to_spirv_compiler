@@ -188,3 +188,34 @@ Procedures_Q22 :: (data: *TestData) {
    OutF(data, cast(f32) abs(data.n[4]));
    Out(data, abs(data.small));
 } @compileerror @"this overload of abs of the Math module is not supported in a shader, only "
+
+
+// the jai compiler doesnt tell the type of these untyped struct literals, see AssertStructLiteralHasType
+#scope_file
+PH :: struct { t: f32 = -1.0; a: s32; }
+PRL :: (x: s32) -> PH { if x == 3 return .{}; h: PH; h.a = x; return h; }
+PRLT :: (x: s32) -> PH { if x == 3 return PH.{}; h: PH; h.a = x; return h; }
+PRA :: (x: s32) -> [2] PH { return .[.{}, .{}]; }
+#scope_export
+
+Procedures_ReturnUntypedLiteral :: (data: *TestData) {
+   h := PRL(data.i[3]);
+   OutF(data, h.t);
+} @compileerror @"write the type of the literal instead: PH.{ ... }"
+
+Procedures_ReturnTypedLiteral :: (data: *TestData) {
+   h := PRLT(data.i[3]);
+   OutF(data, h.t);
+   Out(data, h.a);
+} @gputest
+
+Procedures_ReturnUntypedLiteralsInArray :: (data: *TestData) {
+   h := PRA(3);
+   OutF(data, h[1].t);
+} @compileerror @"write the type of the literal instead: PH.{ ... }"
+
+Procedures_AssignUntypedLiterals :: (data: *TestData) {
+   a, b: PH;
+   a, b = .{}, .{};
+   OutF(data, a.t + b.t);
+} @compileerror @"write the type of the literal instead: PH.{ ... }"

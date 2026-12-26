@@ -8061,7 +8061,7 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
       //       - apila, 26/04/26
       case .STRUCT;
          type := GetNodeType(node);
-         assert(type.type == .STRUCT, "type: %, loc: %", type.*, GetLocationString(node));
+         AssertStructLiteralHasType(data, cl, additionalData.spirvShouldHaveBeenType);
 
          tis := cast(*Type_Info_Struct) type;
          if (IsUnion(tis)) {
@@ -8134,6 +8134,7 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
          isConstant := !ContainsBufferPointer(tia);
          for elements {
             if (it.kind == .LITERAL && (cast(*Code_Literal) it).value_type == .STRUCT) {
+               AssertStructLiteralHasType(data, cast(*Code_Literal) it, tia.element_type);
                if (!IsStructLiteralConstant(data, cast(*Code_Literal) it)) isConstant = false;
             } else {
                _, isConstantElement := EvaluateConstant(data, it);
@@ -13803,6 +13804,17 @@ AssertMemberDefaultIsNotOverridden :: (tis: *Type_Info_Struct, cs: *Code_Struct,
    Visit(tis, memberIndex, cs.block.statements);
 }
 
+// the jai compiler doesnt tell the type of some untyped struct literals (it is UNTYPED_LITERAL): the value of a return (return .{};), a, b = .{}, .{}; and the elements of an untyped array literal (.[.{}, .{}]).
+// the ones nested in a struct literal get their type from DetermineStructLiteralTypes.
+// wantedType is the type the literal should have, null if it is not known. it is only for the message.
+AssertStructLiteralHasType :: (data: *CompilationData, literal: *Code_Literal, wantedType: *Type_Info = null) {
+   type := GetNodeType(literal);
+   if (type.type == .STRUCT) return;
+
+   suggestion := ifx wantedType != null then tprint("%.{ ... }", TypeName(wantedType)) else "for example f32x4.{ ... }";
+   assert(false, "the jai compiler didnt tell the type of this untyped struct literal (.{ ... }), it is not supported here. write the type of the literal instead: %. loc: %", suggestion, GetLocationString(literal));
+}
+
 IsStructLiteralConstant :: (data: *CompilationData, literal: *Code_Literal) -> bool {
    // assume result is true and set to false if not constant
    Helper :: (data: *CompilationData, literal: *Code_Literal, result: *bool) {
@@ -13812,7 +13824,7 @@ IsStructLiteralConstant :: (data: *CompilationData, literal: *Code_Literal) -> b
             array: [] *Code_Node;
             if (literal.value_type == .STRUCT) {
                type := GetNodeType(literal);
-               assert(type.type == .STRUCT, "loc: %", GetLocationString(literal));
+               AssertStructLiteralHasType(data, literal);
                array = GetStructLiteralMemberExpressions(data, literal, xx type);
             } else {
                array = literal.array_literal_info.array_members;
