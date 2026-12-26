@@ -6932,3 +6932,63 @@ TestComputeRayQueryTlasParameter :: (data: *TestTlasAddressData) {
    using spirvIntrinsics;
    data.hit = TestRayQueryTlasHelper(data.tlases[data.index]);
 } @compute @1
+
+// swizzling (see tests/cases/swizzle.jai) in the memory that only these stages have: mesh outputs, stage inputs, payloads and hit attributes
+TestSwizzleOut :: struct {
+   color:  f32x4;
+   uv:     f32x3;
+}
+
+TestSwizzleVertex :: struct {
+   position:  f32x3;
+   uv:        f32x2;
+}
+
+TestSwizzleMeshData :: struct {
+   vertices:  *TestSwizzleVertex;
+   indices:   *u32;
+   matrix:    mat4;
+}
+
+TestSwizzleMesh :: (o: [] TestSwizzleOut, p: [] TestPrim, data: *TestSwizzleMeshData) {
+   using spirvIntrinsics;
+   SetMeshOutputs(3, 1);
+   for i: 0..2 {
+      v := data.vertices[data.indices[i]];
+      meshvertices[i].position.xyz = v.position;
+      meshvertices[i].position.w = 1;
+      o[i].color.zw = v.uv;
+      o[i].color.yzw.x = v.position.yz.y;
+      o[i].uv = .{ xy = v.uv, z = 1 };
+      swizzle(*o[i].uv, "zx", swizzle(v.position, "xz"));
+      swizzle(*meshvertices[i].position, "yx", data.matrix[1].yz);
+   }
+   meshtriangles[0] = .{ 0, 1, 2 };
+} @mesh @1_1_1 @3_1 @triangles
+
+TestSwizzleFragment :: (v: TestSwizzleOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
+   color: f32x4;
+   color.xy = fragcoord.xy * v.uv.yz;
+   color.zw = swizzle(v.color, "wx");
+   color.xyz *= v.color.yzw;
+   if (color.w > 0.5) return swizzle(color, "zyxw");
+   return f32x4.{ xyz = v.color.xyz, w = 1 };
+} @fragment
+
+// color.xy and color.xz without a variable for the value
+TestSwizzleRchit :: (data: *TestSwizzleMeshData) {
+   using spirvIntrinsics;
+   attributes: f32x2; @hitattribute
+   incoming: TestRayPayload; @payloadin
+
+   v0 := data.vertices[data.indices[0]];
+   v1 := data.vertices[data.indices[1]];
+   v2 := data.vertices[data.indices[2]];
+   barycentrics := f32x3.{ x = 1 - attributes.x - attributes.y, yz = attributes };
+
+   incoming.color.xy = v0.uv * barycentrics.x + v1.uv * barycentrics.y + v2.uv * barycentrics.z;
+   incoming.color.yzw += v0.position;
+   swizzle(*incoming.color, "xz", v0.uv * barycentrics.x + v1.uv * barycentrics.y);
+   swizzle(*incoming.color.yzw, "zx", worldrayorigin.yz);
+} @rchit

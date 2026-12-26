@@ -1878,6 +1878,7 @@ CompilationData :: struct {
    pointerValues:                            Table(*Code_Declaration, PointerValue); // variables that are a pointer that is not stored anywhere, see PointerValue
    loopBases:                                Table(*Code_Declaration, LoopBase); // see LoopBase
    unionAddresses:                           [..] UnionAddress; // see UnionAddress
+   vectorParts:                              [..] VectorPart;   // see VectorPart
    matrixPointersWithLayout:                 Table(SSAId, bool); // see GetPointerWithMatrixLayout
    arrayParameters:                          Table(*Code_Declaration, *Code_Declaration); // a [] parameter of a procedure or a macro that is given an array that cant be viewed (a mesh output, a workgroup or local array) is that array, see BindArrayArguments
    pointerParameters:                        Table(*Code_Declaration, *TypeInfoPointer); // a pointer parameter of a procedure that is given a pointer to a local, workgroup... variable, see BindPointerArguments
@@ -3101,6 +3102,7 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
    for operands {
       if (it.type != cast(*Type_Info) SSAId) continue;
       assert(!IsUnionAddress(it.value_pointer.(*SSAId).*), "% cant use the address of a member of a union that is not in buffer memory, it is not a pointer in spirv (see UnionAddress)", op);
+      assert(!IsVectorPart(it.value_pointer.(*SSAId).*), "% cant use the address of a part of a vector (*v.xy) that is not in buffer memory, it is not a pointer in spirv (see VectorPart)", op);
    }
 
    #if SPIRV_BUILDER_TYPE == .String {
@@ -3999,6 +4001,18 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
                print_to_builder(b, " \%%", index);
             }
 
+            print_to_builder(b, "\n");
+         }
+
+         case .VectorShuffle; {
+            assert(operands.count >= 6);
+            for 0..3  assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            print_to_builder(b, "\%% = OpVectorShuffle \%% \%% \%%", operands[1].value_pointer.(*SSAId).*, operands[0].value_pointer.(*SSAId).*, operands[2].value_pointer.(*SSAId).*, operands[3].value_pointer.(*SSAId).*);
+            for 4..operands.count - 1 {
+               assert(operands[it].type == cast(*Type_Info) int);
+               print_to_builder(b, " %", operands[it].value_pointer.(*int).*);
+            }
             print_to_builder(b, "\n");
          }
 
@@ -5557,6 +5571,19 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
 
                index := operands[it].value_pointer.(*SSAId).*;
                array_add(b, xx index);
+            }
+         }
+
+         case .VectorShuffle; {
+            assert(operands.count >= 6);
+            array_add(b, OpWordCount(op, operands.count));
+            for 0..3 {
+               assert(operands[it].type == cast(*Type_Info) SSAId);
+               array_add(b, cast(u32) operands[it].value_pointer.(*SSAId).*);
+            }
+            for 4..operands.count - 1 {
+               assert(operands[it].type == cast(*Type_Info) int);
+               array_add(b, xx operands[it].value_pointer.(*int).*);
             }
          }
 
@@ -8070,6 +8097,11 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
             RETURN(unionSSAId, type);
          }
 
+         if (HasOverlayArguments(cl, tis) && !IsStructLiteralConstant(data, cl)) {
+            literalSSAId := GenerateVectorLiteralWithOverlays(data, cl, tis, general, function, currentFunction);
+            RETURN(literalSSAId, type);
+         }
+
          memberExpressions := GetStructLiteralMemberExpressions(data, cl, tis);
          for memberExpressions {
             if (it == null) AssertUnionDefaultsInLiteral(data, general, function, currentFunction, GetStructMembers(tis)[it_index].type, node);
@@ -8348,6 +8380,11 @@ GenerateUnaryOperator :: (data: *CompilationData, node: *Code_Node, general: *Bu
          isRayQuery := storageClass == .Function && IsRayQueryOrHitObject((cast(*TypeInfoPointer) subexpressionLValueSpirvType).pointerTo);
          isLocalArgument := storageClass == .Function && additionalData.isPointerArgument;
          assert(storageClass == .PhysicalStorageBuffer || storageClass == .RayPayloadKHR || storageClass == .Workgroup || storageClass == .TaskPayloadWorkgroupEXT || storageClass == .CallableDataKHR || storageClass == .HitObjectAttributeEXT || isRayQuery || isLocalArgument, "taking the address of something in % storage class is not allowed in spirv (for example a local variable). only memory reached through a pointer (PhysicalStorageBuffer) can be addressed, and a local variable can only be passed to a pointer parameter of a macro or a procedure. loc: %", storageClass, GetLocationString(node));
+
+         // *v.xy in buffer memory is a real pointer. anywhere else it can only be the argument of a pointer parameter, which loads and stores through the VectorPart
+         if (storageClass == .PhysicalStorageBuffer && IsVectorPart(subexpressionLValueSSAId)) {
+            subexpressionLValueSSAId = GetPointerToVectorPart(data, function, GetVectorPart(data, subexpressionLValueSSAId), subexpressionLValueSpirvType);
+         }
 
          RETURN(subexpressionLValueSSAId, subexpressionLValueSpirvType);
       }
@@ -9003,6 +9040,38 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          resultSpirvType: *Type_Info;
          resultSSAId := DoCast(data, function, castTo, valueSpirvType, valueSSAId, node, spirvType = *resultSpirvType);
          RETURN(resultSSAId, resultSpirvType);
+      }
+
+      // swizzle(v, "zyx") is OpVectorShuffle, swizzle(*v, "xz", value) stores the components one by one. "zyx" is baked into the instance
+      case SWIZZLE_NAME; {
+         components := GetSwizzleComponents(header, node);
+
+         if (header.arguments.count == 1) {
+            vectorSSAId := GenerateInstructions(data, arguments[0], general, function, currentFunction, .{ spirvShouldHaveBeenType = header.arguments[0].type });
+            resultType := (cast(*Type_Info_Procedure) header.type).return_types[0];
+            resultSSAId := EmitVectorShuffle(data, function, resultType, vectorSSAId, components);
+            RETURN(resultSSAId, resultType);
+         }
+
+         // the address is only stored to, so it can be in any memory that can be written (also a mesh output, whose address cant be taken)
+         target := SkipScopeAccess(arguments[0]);
+         addressSpirvType: *Type_Info;
+         addressSSAId: SSAId;
+         if (target.kind == .UNARY_OPERATOR && (cast(*Code_Unary_Operator) target).operator_type == #char "*") {
+            addressSSAId = GenerateInstructions(data, (cast(*Code_Unary_Operator) target).subexpression, general, function, currentFunction, .{ isLValue = true }, spirvType = *addressSpirvType);
+         } else {
+            addressSSAId = GenerateInstructions(data, target, general, function, currentFunction, .{ isPointerArgument = true }, spirvType = *addressSpirvType);
+         }
+         assert(addressSpirvType != null && addressSpirvType.type == TYPE_INFO_POINTER_TAG, "loc: %", GetLocationString(node));
+         addressType := cast(*TypeInfoPointer) addressSpirvType;
+         AssertWritable(data, addressType, node);
+
+         valueSSAId := GenerateInstructions(data, arguments[1], general, function, currentFunction, .{ spirvShouldHaveBeenType = header.arguments[1].type });
+
+         part: VectorPart = .{ vectorSSAId = addressSSAId, storageClass = addressType.storageClass, vectorType = addressType.pointerTo, components = components };
+         if (IsVectorPart(addressSSAId)) part = GetPartOfVectorPart(GetVectorPart(data, addressSSAId), components); // swizzle(*v.xyz, "zx", value)
+         StoreVectorPart(data, function, part, valueSSAId);
+         RETURN(0, null);
       }
 
       case SET_MESH_OUTPUTS_NAME; {
@@ -10447,7 +10516,7 @@ GetVectorSize :: (type: *Type_Info) -> int {
 GetVectorComponentCount :: (type: *Type_Info) -> int {
    assert(type.type == .STRUCT);
    tis := cast(*Type_Info_Struct) type;
-   return tis.members.count;
+   return GetStructMembers(tis).count;
 }
 
 GetScalarTypeOrVectorElementType :: (type_: *Type_Info) -> *Type_Info {
@@ -13103,6 +13172,10 @@ Store :: (data: *CompilationData, b: *BuilderType, storeTo: SSAId, storeWhat: SS
       StoreToUnion(data, b, GetUnionAddress(data, storeTo), storeWhat, type);
       return;
    }
+   if (IsVectorPart(storeTo)) {
+      StoreVectorPart(data, b, GetVectorPart(data, storeTo), storeWhat);
+      return;
+   }
 
    pointerSSAId := storeTo;
    if (storageClass == .PhysicalStorageBuffer) pointerSSAId = GetPointerWithMatrixLayout(data, b, storeTo, type);
@@ -13128,6 +13201,7 @@ Store :: (data: *CompilationData, b: *BuilderType, storeTo: SSAId, storeWhat: SS
 
 Load :: (data: *CompilationData, b: *BuilderType, typeIdentifier: Identifier, loadFrom: SSAId, storageClass: SpvStorageClass) -> SSAId {
    if (IsUnionAddress(loadFrom)) return LoadFromUnion(data, b, typeIdentifier._type, GetUnionAddress(data, loadFrom));
+   if (IsVectorPart(loadFrom))   return LoadVectorPart(data, b, typeIdentifier._type, GetVectorPart(data, loadFrom));
 
    pointerSSAId := loadFrom;
    if (storageClass == .PhysicalStorageBuffer) pointerSSAId = GetPointerWithMatrixLayout(data, b, loadFrom, typeIdentifier._type);
@@ -13657,6 +13731,12 @@ GenerateSwitch :: (data: *CompilationData, ci: *Code_If, general: *BuilderType, 
 GetStructLiteralMemberExpressions :: (data: *CompilationData, literal: *Code_Literal, tis: *Type_Info_Struct) -> [] *Code_Node {
    assert(literal.value_type == .STRUCT);
 
+   if (HasOverlayArguments(literal, tis)) {
+      components, isFlat := FlattenVectorLiteral(data, literal, tis);
+      assert(isFlat, "loc: %", GetLocationString(literal));
+      return components;
+   }
+
    result := NewArray(GetStructMembers(tis).count, *Code_Node);
    given := NewArray(GetStructMembers(tis).count, bool);
 
@@ -13702,6 +13782,79 @@ GetStructLiteralMemberExpressions :: (data: *CompilationData, literal: *Code_Lit
    return result;
 }
 
+// whether a vector literal gives a value to an #overlay member: .{ xy = uv, w = 1 }
+HasOverlayArguments :: (literal: *Code_Literal, tis: *Type_Info_Struct) -> bool {
+   if (!IsNumericVector(tis)) return false;
+   for literal.struct_literal_info.arguments {
+      name := GetLiteralArgument(it);
+      if (name && (GetVectorMember(tis, name, it).flags & .OVERLAY)) return true;
+   }
+   return false;
+}
+
+// "name = value" of a struct literal. the name is empty if the argument is positional
+GetLiteralArgument :: (argument: *Code_Node) -> name: string, value: *Code_Node {
+   if (argument.kind != .BINARY_OPERATOR || (cast(*Code_Binary_Operator) argument).operator_type != #char "=") return "", argument;
+   cbo := cast(*Code_Binary_Operator) argument;
+   assert(cbo.left.kind == .IDENT, "loc: %", GetLocationString(argument));
+   return (cast(*Code_Ident) cbo.left).name, cbo.right;
+}
+
+GetVectorMember :: (tis: *Type_Info_Struct, name: string, node: *Code_Node) -> Type_Info_Struct_Member {
+   for GetMembersAndOverlays(tis)  if (it.name == name) return it;
+   assert(false, "vector % has no member named %. loc: %", tis.name, name, GetLocationString(node));
+   return .{};
+}
+
+// the expression of each component of a vector literal that has #overlay arguments: .{ xy = .{ 1, 2 }, w = 3 } is 1, 2, null, 3 (null is zero).
+// false if the value of an #overlay member is not a literal, it has no expression for each component then (see GenerateVectorLiteralWithOverlays).
+// a component can be given more than once, like in jai the last one is its value.
+FlattenVectorLiteral :: (data: *CompilationData, literal: *Code_Literal, tis: *Type_Info_Struct) -> [] *Code_Node, bool {
+   result := NewArray(GetVectorComponentCount(tis), *Code_Node);
+   for literal.struct_literal_info.arguments {
+      name, value := GetLiteralArgument(it);
+      member := GetVectorMember(tis, name, it);
+      components := GetOverlayComponents(tis, member);
+      if (components.count == 1) {
+         result[components[0]] = value;
+         continue;
+      }
+
+      if (value.kind != .LITERAL || (cast(*Code_Literal) value).value_type != .STRUCT) return .[], false;
+
+      memberStruct := cast(*Type_Info_Struct) member.type;
+      expressions: [] *Code_Node;
+      isFlat := true;
+      if (HasOverlayArguments(cast(*Code_Literal) value, memberStruct)) expressions, isFlat = FlattenVectorLiteral(data, cast(*Code_Literal) value, memberStruct);
+      else                                                             expressions = GetStructLiteralMemberExpressions(data, cast(*Code_Literal) value, memberStruct);
+      if (!isFlat) return .[], false;
+      for components  result[it] = expressions[it_index];
+   }
+   return result, true;
+}
+
+// a vector literal that has #overlay arguments and is not a constant: .{ xy = uv * 2, w = 1 }. each argument is evaluated once, in the order they are written
+GenerateVectorLiteralWithOverlays :: (data: *CompilationData, literal: *Code_Literal, tis: *Type_Info_Struct, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header) -> SSAId {
+   componentType := GetStructMembers(tis)[0].type;
+   values := NewArray(GetVectorComponentCount(tis), SSAId,, temp);
+   for * values  it.* = GetSSAId(data, .{ type = .NullConstant, nullConstant = componentType });
+
+   for literal.struct_literal_info.arguments {
+      name, value := GetLiteralArgument(it);
+      member := GetVectorMember(tis, name, it);
+      valueSSAId := GenerateInstructions(data, value, general, function, currentFunction, .{ spirvShouldHaveBeenType = member.type });
+
+      components := GetOverlayComponents(tis, member);
+      if (components.count == 1) {
+         values[components[0]] = valueSSAId;
+      } else {
+         for components  values[it] = EmitCompositeExtract(data, function, .{ type = ._Type, _type = componentType }, valueSSAId, .[it_index], fromVector = true);
+      }
+   }
+
+   return EmitValue(data, function, .CompositeConstruct, tis, ..values);
+}
+
 // the indices of the members in the order their values are evaluated: the arguments of the literal in the order they are written, then the members that are not given
 GetStructLiteralEvaluationOrder :: (literal: *Code_Literal, memberExpressions: [] *Code_Node) -> [] int {
    result: [..] int;
@@ -13724,14 +13877,22 @@ DetermineStructLiteralTypes :: (data: *CompilationData, literal: *Code_Literal, 
    found, value := table_find(*data.codeNodeTypes, literal);
    if (found) return value;
 
-   for GetStructLiteralMemberExpressions(data, literal, tis) {
-      if (it == null) continue;
-
-      memberType := GetStructMembers(tis)[it_index].type;
-      if (it.kind == .LITERAL && it.(*Code_Literal).value_type == .STRUCT && it.type.type != .STRUCT && memberType.type == .STRUCT) {
-         DetermineStructLiteralTypes(data, xx it, xx memberType);
+   DetermineMember :: (data: *CompilationData, expression: *Code_Node, memberType: *Type_Info) {
+      if (expression.kind == .LITERAL && expression.(*Code_Literal).value_type == .STRUCT && expression.type.type != .STRUCT && memberType.type == .STRUCT) {
+         DetermineStructLiteralTypes(data, xx expression, xx memberType);
       } else {
-         DetermineCodeNodeTypes(data, it);
+         DetermineCodeNodeTypes(data, expression);
+      }
+   }
+
+   if (HasOverlayArguments(literal, tis)) {
+      for literal.struct_literal_info.arguments {
+         name, value := GetLiteralArgument(it);
+         DetermineMember(data, value, GetVectorMember(tis, name, it).type);
+      }
+   } else {
+      for GetStructLiteralMemberExpressions(data, literal, tis) {
+         if (it != null) DetermineMember(data, it, GetStructMembers(tis)[it_index].type);
       }
    }
 
@@ -13825,6 +13986,13 @@ IsStructLiteralConstant :: (data: *CompilationData, literal: *Code_Literal) -> b
             if (literal.value_type == .STRUCT) {
                type := GetNodeType(literal);
                AssertStructLiteralHasType(data, literal);
+               if (HasOverlayArguments(literal, xx type)) {
+                  _, isFlat := FlattenVectorLiteral(data, literal, xx type);
+                  if (!isFlat) {
+                     result.* = false;
+                     return;
+                  }
+               }
                array = GetStructLiteralMemberExpressions(data, literal, xx type);
             } else {
                array = literal.array_literal_info.array_members;
@@ -14417,7 +14585,7 @@ DoMemberAccess :: (structType: *Type_Info, right: *Code_Node, indices: *[..] SSA
    currentType := structType;
    for memberIndex: path {
       currentStruct := cast(*Type_Info_Struct) UnwindVariantsAllTheWay(GetDecoratedType(currentType));
-      member := GetStructMembers(currentStruct)[memberIndex];
+      member := GetMembersAndOverlays(currentStruct)[memberIndex];
       isTag := IsTaggedUnion(currentStruct) && memberIndex == 0;
 
       parentType := currentType;
@@ -14428,6 +14596,10 @@ DoMemberAccess :: (structType: *Type_Info, right: *Code_Node, indices: *[..] SSA
          // a member of something that is in a union
          caller.currentBaseSSAId.* = OffsetUnionAddress(caller.data, caller.currentBaseSSAId.*, member.offset_in_bytes);
          caller.currentBaseSpirvType.* = GetPointerType(memberType, (cast(*TypeInfoPointer) caller.currentBaseSpirvType.*).storageClass);
+         caller.unionAccess.entered = true;
+      } else if (IsVectorPart(caller.currentBaseSSAId.*) || ((member.flags & .OVERLAY) && IsNumericVector(currentStruct))) {
+         // v.xy, or a member of it. an #overlay in any other struct is an error, its type is written too (see WriteTypeOrVariableOrConstant)
+         EnterVectorPart(caller.data, caller.b, parentType, member, caller.currentBaseSSAId, caller.currentBaseSpirvType, indices, literalIndices);
          caller.unionAccess.entered = true;
       } else if (IsUnion(currentStruct) && !isTag) {
          isCopy := EnterUnion(caller.data, caller.b, parentType, member, caller.currentBaseSSAId, caller.currentBaseSpirvType, indices, literalIndices);
@@ -14444,15 +14616,20 @@ DoMemberAccess :: (structType: *Type_Info, right: *Code_Node, indices: *[..] SSA
 }
 
 // the indices to a member. a member can be in a member that is marked with using (Inner :: struct { a: s32; } Outer :: struct { using inner: Inner; }, outer.a is outer.inner.a).
-// empty if there is no such member.
+// empty if there is no such member. the last index can be the one of an #overlay member of a vector like xy (see GetMembersAndOverlays), but r, g, b, a give the index of x, y, z, w.
 GetMemberPath :: (tis: *Type_Info_Struct, memberName: string) -> [] int, Type_Info_Struct_Member {
-   members := GetStructMembers(tis);
+   members := GetMembersAndOverlays(tis);
 
    for members {
       if (it.name == memberName) {
          path := NewArray(1, int);
          path[0] = it_index;
-         return path, it;
+         if ((it.flags & .OVERLAY) && IsNumericVector(tis)) {
+            // r, g, b, a are other names of x, y, z, w
+            components := GetOverlayComponents(tis, it);
+            if (components.count == 1) path[0] = components[0];
+         }
+         return path, members[path[0]];
       }
    }
 
@@ -14620,7 +14797,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
    }
 
    UnionAccess :: struct {
-      entered: bool; // the base became the address of a member of a union (see EnterUnion), so there can be no indices after a member access
+      entered: bool; // the base became the address of a member of a union (see EnterUnion) or of a part of a vector (see EnterVectorPart), so there can be no indices after a member access
       isCopy:  bool; // the base is a copy of a value
    }
 
@@ -15169,7 +15346,7 @@ GetStructOfMemberDeclaration :: (declaration: *Code_Declaration) -> *Type_Info_S
    if (memberDeclarationStructs.count == 0) {
       for cs, tis: structDefinitions {
          // the members of the block are also the ones that are there because of using, they belong to the struct that declares them
-         for GetStructMembers(tis) {
+         for GetMembersAndOverlays(tis) {
             declaration := GetMemberDeclaration(cs, it.name);
             if (declaration != null) table_set(*memberDeclarationStructs, declaration, tis);
          }
@@ -15466,7 +15643,7 @@ UnionAddress :: struct {
 UNION_ADDRESS_FIRST_ID: u32 : 0x8000_0000;
 
 IsUnionAddress :: (ssaId: SSAId) -> bool {
-   return cast(u32) ssaId >= UNION_ADDRESS_FIRST_ID && cast(u32) ssaId != U32_MAX; // U32_MAX is used for "not set"
+   return cast(u32) ssaId >= UNION_ADDRESS_FIRST_ID && cast(u32) ssaId < VECTOR_PART_FIRST_ID;
 }
 
 AddUnionAddress :: (data: *CompilationData, address: UnionAddress) -> SSAId {
@@ -15500,6 +15677,152 @@ IndexUnionAddress :: (data: *CompilationData, b: *BuilderType, ssaId: SSAId, ind
 
    address.indexSSAId = indexSSAId;
    return AddUnionAddress(data, address);
+}
+
+//
+// the address of some components of a vector: v.xy (an #overlay member) or the "xz" of a swizzle. it is not a pointer in spirv, there are only pointers to a vector and to one component.
+// like a UnionAddress it is given a fake ssa id that is passed around like the id of a pointer:
+//    - Load loads the vector and shuffles it. Store stores the components one by one, so the other components are never written (another invocation can be writing them)
+//    - DoMemberAccess knows it, a member of it is another VectorPart or a component of the vector
+// it must never be written in an instruction, WriteSingleInstruction checks this.
+//
+VectorPart :: struct {
+   vectorSSAId:   SSAId; // the pointer to the vector. it can be a UnionAddress (only in swizzle, v.xy of a vector in a union is a UnionAddress itself)
+   storageClass:  SpvStorageClass;
+   vectorType:    *Type_Info;
+   components:    [] int; // the indices of the components in the vector, there is more than one
+}
+
+VECTOR_PART_FIRST_ID: u32 : 0xC000_0000;
+
+IsVectorPart :: (ssaId: SSAId) -> bool {
+   return cast(u32) ssaId >= VECTOR_PART_FIRST_ID && cast(u32) ssaId != U32_MAX; // U32_MAX is used for "not set"
+}
+
+AddVectorPart :: (data: *CompilationData, part: VectorPart) -> SSAId {
+   array_add(*data.vectorParts, part);
+   return cast(SSAId) (VECTOR_PART_FIRST_ID + cast(u32) (data.vectorParts.count - 1));
+}
+
+GetVectorPart :: (data: *CompilationData, ssaId: SSAId) -> VectorPart {
+   assert(IsVectorPart(ssaId));
+   return data.vectorParts[cast(u32) ssaId - VECTOR_PART_FIRST_ID];
+}
+
+// the components are the ones of the part: the "zx" of v.yzw is the "wy" of v
+GetPartOfVectorPart :: (part: VectorPart, components: [] int) -> VectorPart {
+   result := part;
+   result.components = NewArray(components.count, int);
+   for components  result.components[it_index] = part.components[it];
+   return result;
+}
+
+// the components a member of a vector is: 1, 2 for yz, 2 for z
+GetOverlayComponents :: (vectorType: *Type_Info, member: Type_Info_Struct_Member) -> [] int {
+   componentSize := GetStructMembers(cast(*Type_Info_Struct) vectorType)[0].type.runtime_size;
+   result := NewArray(member.type.runtime_size / componentSize, int);
+   for * result  it.* = member.offset_in_bytes / componentSize + it_index;
+   return result;
+}
+
+// the components of the string that is baked into an instance of swizzle
+GetSwizzleComponents :: (header: *Code_Procedure_Header, node: *Code_Node) -> [] int {
+   assert(header.constants_block != null, "loc: %", GetLocationString(node));
+   for header.constants_block.members {
+      if (it.kind != .DECLARATION) continue;
+      cd := cast(*Code_Declaration) it;
+      if (cd.name != "components") continue;
+
+      assert(cd.expression != null && cd.expression.kind == .LITERAL && (cast(*Code_Literal) cd.expression).value_type == .STRING, "the components of % are not known. loc: %", SWIZZLE_NAME, GetLocationString(node));
+      names := (cast(*Code_Literal) cd.expression)._string;
+      result := NewArray(names.count, int);
+      for names  result[it_index] = VectorComponentIndex(it);
+      return result;
+   }
+
+   assert(false, "the components of % are not known. loc: %", SWIZZLE_NAME, GetLocationString(node));
+   return .[];
+}
+
+EmitVectorShuffle :: (data: *CompilationData, b: *BuilderType, type: *Type_Info, vectorSSAId: SSAId, components: [] int) -> SSAId {
+   resultSSAId := GetNextSSAId(data);
+   operands: [..] Any;
+   array_add(*operands, GetSSAId(data, .{ type = ._Type, _type = type }));
+   array_add(*operands, resultSSAId, vectorSSAId, vectorSSAId);
+   for components  array_add(*operands, ac(it));
+
+   WriteSingleInstructionIfReachable(b, *data.isBlockReachable, .VectorShuffle, .. operands);
+   return resultSSAId;
+}
+
+LoadVectorPart :: (data: *CompilationData, b: *BuilderType, type: *Type_Info, part: VectorPart) -> SSAId {
+   vectorSSAId := Load(data, b, .{ type = ._Type, _type = part.vectorType }, part.vectorSSAId, part.storageClass);
+   return EmitVectorShuffle(data, b, type, vectorSSAId, part.components);
+}
+
+GetComponentPointer :: (data: *CompilationData, b: *BuilderType, part: VectorPart, index: int) -> SSAId {
+   componentType := GetStructMembers(cast(*Type_Info_Struct) part.vectorType)[0].type;
+   component := part.components[index];
+   if (IsUnionAddress(part.vectorSSAId)) return OffsetUnionAddress(data, part.vectorSSAId, component * componentType.runtime_size);
+   return EmitAccessChain(data, b, GetPointerTypeIdentifier(componentType, part.storageClass), part.vectorSSAId, .[S32Constant(data, component)]);
+}
+
+StoreVectorPart :: (data: *CompilationData, b: *BuilderType, part: VectorPart, valueSSAId: SSAId) {
+   componentType := GetStructMembers(cast(*Type_Info_Struct) part.vectorType)[0].type;
+   for part.components {
+      componentSSAId := EmitCompositeExtract(data, b, .{ type = ._Type, _type = componentType }, valueSSAId, .[it_index], fromVector = true);
+      Store(data, b, GetComponentPointer(data, b, part, it_index), componentSSAId, part.storageClass, componentType);
+   }
+}
+
+// *v.xy in buffer memory: the address of the first component is cast to a pointer to the part. the components are next to each other, only a swizzle has other ones
+GetPointerToVectorPart :: (data: *CompilationData, b: *BuilderType, part: VectorPart, pointerType: *Type_Info) -> SSAId {
+   assert(part.storageClass == .PhysicalStorageBuffer);
+   for part.components  assert(it == part.components[0] + it_index);
+   return EmitValue(data, b, .Bitcast, pointerType, GetComponentPointer(data, b, part, 0));
+}
+
+//
+// goes from a vector to one of its #overlay members, or from a part of a vector to one of its members.
+// the vector is what the base and the indices access. after this the base is the member and there are no indices, except when the member is a single component of a part:
+// then the base is the vector and the index is the component.
+//
+EnterVectorPart :: (data: *CompilationData, b: *BuilderType, vectorType: *Type_Info, member: Type_Info_Struct_Member, baseSSAId: *SSAId, baseSpirvType: **Type_Info, indices: *[..] SSAId, literalIndices: *[..] int) {
+   components := GetOverlayComponents(vectorType, member);
+
+   if (IsVectorPart(baseSSAId.*)) {
+      part := GetPartOfVectorPart(GetVectorPart(data, baseSSAId.*), components);
+      if (components.count == 1) {
+         baseSSAId.* = part.vectorSSAId;
+         baseSpirvType.* = GetPointerType(part.vectorType, part.storageClass);
+         array_add(indices, S32Constant(data, part.components[0]));
+      } else {
+         baseSSAId.* = AddVectorPart(data, part);
+         baseSpirvType.* = GetPointerType(member.type, part.storageClass);
+      }
+      return;
+   }
+
+   if (baseSpirvType.*.type != TYPE_INFO_POINTER_TAG) {
+      // a value: a by-value parameter, a returned vector...
+      vectorSSAId := baseSSAId.*;
+      if (literalIndices.count > 0) vectorSSAId = EmitCompositeExtract(data, b, .{ type = ._Type, _type = vectorType }, vectorSSAId, literalIndices.*);
+      array_reset(literalIndices);
+      baseSSAId.* = EmitVectorShuffle(data, b, member.type, vectorSSAId, components);
+      baseSpirvType.* = member.type;
+      return;
+   }
+
+   basePointerType := cast(*TypeInfoPointer) baseSpirvType.*;
+   storageClass := basePointerType.storageClass;
+   vectorSSAId := baseSSAId.*;
+   if (indices.count > 0) {
+      if (storageClass == .PhysicalStorageBuffer) vectorSSAId = GetPointerWithMatrixLayout(data, b, vectorSSAId, basePointerType.pointerTo);
+      vectorSSAId = EmitAccessChain(data, b, GetPointerTypeIdentifier(vectorType, storageClass), vectorSSAId, indices.*);
+   }
+   array_reset(indices);
+   baseSSAId.* = AddVectorPart(data, .{ vectorSSAId = vectorSSAId, storageClass = storageClass, vectorType = vectorType, components = components });
+   baseSpirvType.* = GetPointerType(member.type, storageClass);
 }
 
 //
@@ -15911,8 +16234,10 @@ GetStructMembers :: (tis: *Type_Info_Struct) -> [] Type_Info_Struct_Member {
    if (found) return members;
 
    result: [..] Type_Info_Struct_Member;
+   isVector := IsNumericVector(tis);
    for tis.members {
       if (it.flags & .CONSTANT) continue;
+      if (isVector && (it.flags & .OVERLAY)) continue; // xy, xyz... are not components
       array_add(*result, it);
    }
 
@@ -15921,6 +16246,11 @@ GetStructMembers :: (tis: *Type_Info_Struct) -> [] Type_Info_Struct_Member {
 }
 
 structMembers: Table(*Type_Info_Struct, [] Type_Info_Struct_Member);
+
+// the members that can be accessed. for a vector it is the components (they have the same indices in GetStructMembers) and then its #overlay members: xy, xyz...
+GetMembersAndOverlays :: (tis: *Type_Info_Struct) -> [] Type_Info_Struct_Member {
+   return ifx IsNumericVector(tis) then tis.members else GetStructMembers(tis);
+}
 
 MEMBER_DOESNT_EXIST :: -1;
 GetMemberIndex :: (tis: *Type_Info_Struct, memberName: string) -> int {

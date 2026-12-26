@@ -15,6 +15,7 @@
 #load "cases/workgroup.jai";
 #load "cases/scopes.jai";
 #load "cases/scopes_arrays_ranges.jai";
+#load "cases/swizzle.jai";
 
 Basics :: (data: *TestData) {
    sum: s32 = 0;

@@ -60,52 +60,82 @@
 //    asuint, asint, asfloat reinterpret the bits (of a scalar or a vector).
 // (on the cpu, in cpu.jai, a shader is plain jai, so cast,force still works there)
 //
+// swizzling:
+//    color.xy, color.yzw = v          components that are next to each other are #overlay members, they can be read and written like any other member (+=, *color.xy, .{ xy = uv, w = 1 }...).
+//    swizzle(color, "zyx")            any components in any order, "xxx" too. the value is a vector of them.
+//    swizzle(*color, "xz", value)     color.xz = value. the other components are not touched. a component cant be written twice.
+//    r, g, b, a are other names of x, y, z, w: color.a, color.rgb, swizzle(color, "bgr"). one swizzle cant mix them ("xg").
+//    they are also names that a using of a vector brings: in { using color; ... } a is color.a, also if there is an a outside of the block.
+// the #overlay members are not components: the backend skips them (see GetStructMembers). an access to r, g, b, a is one to x, y, z, w (see GetMemberPath), to any other is a VectorPart.
+//
 // bool :: bool;
-bool2 :: struct { x: bool; y: bool; };
-bool3 :: struct { x: bool; y: bool; z: bool; };
-bool4 :: struct { x: bool; y: bool; z: bool; w: bool; };
+bool2 :: struct { x: bool; y: bool; #overlay (x) r: bool; #overlay (y) g: bool; };
+bool3 :: struct { x: bool; y: bool; z: bool; #overlay (x) xy: bool2; #overlay (y) yz: bool2;
+   #overlay (x) r: bool; #overlay (y) g: bool; #overlay (z) b: bool; #overlay (x) rg: bool2; #overlay (y) gb: bool2; };
+bool4 :: struct { x: bool; y: bool; z: bool; w: bool; #overlay (x) xy: bool2; #overlay (y) yz: bool2; #overlay (z) zw: bool2; #overlay (x) xyz: bool3; #overlay (y) yzw: bool3;
+   #overlay (x) r: bool; #overlay (y) g: bool; #overlay (z) b: bool; #overlay (w) a: bool; #overlay (x) rg: bool2; #overlay (y) gb: bool2; #overlay (z) ba: bool2; #overlay (x) rgb: bool3; #overlay (y) gba: bool3; };
 
-u8x2 :: struct { x: u8; y: u8; };
-u8x3 :: struct { x: u8; y: u8; z: u8; };
-u8x4 :: struct { x: u8; y: u8; z: u8; w: u8; };
+u8x2 :: struct { x: u8; y: u8; #overlay (x) r: u8; #overlay (y) g: u8; };
+u8x3 :: struct { x: u8; y: u8; z: u8; #overlay (x) xy: u8x2; #overlay (y) yz: u8x2;
+   #overlay (x) r: u8; #overlay (y) g: u8; #overlay (z) b: u8; #overlay (x) rg: u8x2; #overlay (y) gb: u8x2; };
+u8x4 :: struct { x: u8; y: u8; z: u8; w: u8; #overlay (x) xy: u8x2; #overlay (y) yz: u8x2; #overlay (z) zw: u8x2; #overlay (x) xyz: u8x3; #overlay (y) yzw: u8x3;
+   #overlay (x) r: u8; #overlay (y) g: u8; #overlay (z) b: u8; #overlay (w) a: u8; #overlay (x) rg: u8x2; #overlay (y) gb: u8x2; #overlay (z) ba: u8x2; #overlay (x) rgb: u8x3; #overlay (y) gba: u8x3; };
 
-s8x2 :: struct { x: s8; y: s8; };
-s8x3 :: struct { x: s8; y: s8; z: s8; };
-s8x4 :: struct { x: s8; y: s8; z: s8; w: s8; };
+s8x2 :: struct { x: s8; y: s8; #overlay (x) r: s8; #overlay (y) g: s8; };
+s8x3 :: struct { x: s8; y: s8; z: s8; #overlay (x) xy: s8x2; #overlay (y) yz: s8x2;
+   #overlay (x) r: s8; #overlay (y) g: s8; #overlay (z) b: s8; #overlay (x) rg: s8x2; #overlay (y) gb: s8x2; };
+s8x4 :: struct { x: s8; y: s8; z: s8; w: s8; #overlay (x) xy: s8x2; #overlay (y) yz: s8x2; #overlay (z) zw: s8x2; #overlay (x) xyz: s8x3; #overlay (y) yzw: s8x3;
+   #overlay (x) r: s8; #overlay (y) g: s8; #overlay (z) b: s8; #overlay (w) a: s8; #overlay (x) rg: s8x2; #overlay (y) gb: s8x2; #overlay (z) ba: s8x2; #overlay (x) rgb: s8x3; #overlay (y) gba: s8x3; };
 
-s16x2 :: struct { x: s16; y: s16; };
-s16x3 :: struct { x: s16; y: s16; z: s16; };
-s16x4 :: struct { x: s16; y: s16; z: s16; w: s16; };
+s16x2 :: struct { x: s16; y: s16; #overlay (x) r: s16; #overlay (y) g: s16; };
+s16x3 :: struct { x: s16; y: s16; z: s16; #overlay (x) xy: s16x2; #overlay (y) yz: s16x2;
+   #overlay (x) r: s16; #overlay (y) g: s16; #overlay (z) b: s16; #overlay (x) rg: s16x2; #overlay (y) gb: s16x2; };
+s16x4 :: struct { x: s16; y: s16; z: s16; w: s16; #overlay (x) xy: s16x2; #overlay (y) yz: s16x2; #overlay (z) zw: s16x2; #overlay (x) xyz: s16x3; #overlay (y) yzw: s16x3;
+   #overlay (x) r: s16; #overlay (y) g: s16; #overlay (z) b: s16; #overlay (w) a: s16; #overlay (x) rg: s16x2; #overlay (y) gb: s16x2; #overlay (z) ba: s16x2; #overlay (x) rgb: s16x3; #overlay (y) gba: s16x3; };
 
-u16x2 :: struct { x: u16; y: u16; };
-u16x3 :: struct { x: u16; y: u16; z: u16; };
-u16x4 :: struct { x: u16; y: u16; z: u16; w: u16; };
+u16x2 :: struct { x: u16; y: u16; #overlay (x) r: u16; #overlay (y) g: u16; };
+u16x3 :: struct { x: u16; y: u16; z: u16; #overlay (x) xy: u16x2; #overlay (y) yz: u16x2;
+   #overlay (x) r: u16; #overlay (y) g: u16; #overlay (z) b: u16; #overlay (x) rg: u16x2; #overlay (y) gb: u16x2; };
+u16x4 :: struct { x: u16; y: u16; z: u16; w: u16; #overlay (x) xy: u16x2; #overlay (y) yz: u16x2; #overlay (z) zw: u16x2; #overlay (x) xyz: u16x3; #overlay (y) yzw: u16x3;
+   #overlay (x) r: u16; #overlay (y) g: u16; #overlay (z) b: u16; #overlay (w) a: u16; #overlay (x) rg: u16x2; #overlay (y) gb: u16x2; #overlay (z) ba: u16x2; #overlay (x) rgb: u16x3; #overlay (y) gba: u16x3; };
 
-s32x2 :: struct { x: s32; y: s32; };
-s32x3 :: struct { x: s32; y: s32; z: s32; };
-s32x4 :: struct { x: s32; y: s32; z: s32; w: s32; };
+s32x2 :: struct { x: s32; y: s32; #overlay (x) r: s32; #overlay (y) g: s32; };
+s32x3 :: struct { x: s32; y: s32; z: s32; #overlay (x) xy: s32x2; #overlay (y) yz: s32x2;
+   #overlay (x) r: s32; #overlay (y) g: s32; #overlay (z) b: s32; #overlay (x) rg: s32x2; #overlay (y) gb: s32x2; };
+s32x4 :: struct { x: s32; y: s32; z: s32; w: s32; #overlay (x) xy: s32x2; #overlay (y) yz: s32x2; #overlay (z) zw: s32x2; #overlay (x) xyz: s32x3; #overlay (y) yzw: s32x3;
+   #overlay (x) r: s32; #overlay (y) g: s32; #overlay (z) b: s32; #overlay (w) a: s32; #overlay (x) rg: s32x2; #overlay (y) gb: s32x2; #overlay (z) ba: s32x2; #overlay (x) rgb: s32x3; #overlay (y) gba: s32x3; };
 
-u32x2 :: struct { x: u32; y: u32; };
-u32x3 :: struct { x: u32; y: u32; z: u32; };
-u32x4 :: struct { x: u32; y: u32; z: u32; w: u32; };
+u32x2 :: struct { x: u32; y: u32; #overlay (x) r: u32; #overlay (y) g: u32; };
+u32x3 :: struct { x: u32; y: u32; z: u32; #overlay (x) xy: u32x2; #overlay (y) yz: u32x2;
+   #overlay (x) r: u32; #overlay (y) g: u32; #overlay (z) b: u32; #overlay (x) rg: u32x2; #overlay (y) gb: u32x2; };
+u32x4 :: struct { x: u32; y: u32; z: u32; w: u32; #overlay (x) xy: u32x2; #overlay (y) yz: u32x2; #overlay (z) zw: u32x2; #overlay (x) xyz: u32x3; #overlay (y) yzw: u32x3;
+   #overlay (x) r: u32; #overlay (y) g: u32; #overlay (z) b: u32; #overlay (w) a: u32; #overlay (x) rg: u32x2; #overlay (y) gb: u32x2; #overlay (z) ba: u32x2; #overlay (x) rgb: u32x3; #overlay (y) gba: u32x3; };
 
-s64x2 :: struct { x: s64; y: s64; };
-s64x3 :: struct { x: s64; y: s64; z: s64; };
-s64x4 :: struct { x: s64; y: s64; z: s64; w: s64; };
+s64x2 :: struct { x: s64; y: s64; #overlay (x) r: s64; #overlay (y) g: s64; };
+s64x3 :: struct { x: s64; y: s64; z: s64; #overlay (x) xy: s64x2; #overlay (y) yz: s64x2;
+   #overlay (x) r: s64; #overlay (y) g: s64; #overlay (z) b: s64; #overlay (x) rg: s64x2; #overlay (y) gb: s64x2; };
+s64x4 :: struct { x: s64; y: s64; z: s64; w: s64; #overlay (x) xy: s64x2; #overlay (y) yz: s64x2; #overlay (z) zw: s64x2; #overlay (x) xyz: s64x3; #overlay (y) yzw: s64x3;
+   #overlay (x) r: s64; #overlay (y) g: s64; #overlay (z) b: s64; #overlay (w) a: s64; #overlay (x) rg: s64x2; #overlay (y) gb: s64x2; #overlay (z) ba: s64x2; #overlay (x) rgb: s64x3; #overlay (y) gba: s64x3; };
 
-u64x2 :: struct { x: u64; y: u64; };
-u64x3 :: struct { x: u64; y: u64; z: u64; };
-u64x4 :: struct { x: u64; y: u64; z: u64; w: u64; };
+u64x2 :: struct { x: u64; y: u64; #overlay (x) r: u64; #overlay (y) g: u64; };
+u64x3 :: struct { x: u64; y: u64; z: u64; #overlay (x) xy: u64x2; #overlay (y) yz: u64x2;
+   #overlay (x) r: u64; #overlay (y) g: u64; #overlay (z) b: u64; #overlay (x) rg: u64x2; #overlay (y) gb: u64x2; };
+u64x4 :: struct { x: u64; y: u64; z: u64; w: u64; #overlay (x) xy: u64x2; #overlay (y) yz: u64x2; #overlay (z) zw: u64x2; #overlay (x) xyz: u64x3; #overlay (y) yzw: u64x3;
+   #overlay (x) r: u64; #overlay (y) g: u64; #overlay (z) b: u64; #overlay (w) a: u64; #overlay (x) rg: u64x2; #overlay (y) gb: u64x2; #overlay (z) ba: u64x2; #overlay (x) rgb: u64x3; #overlay (y) gba: u64x3; };
 
 f32   :: float;
-f32x2 :: struct { x: f32; y: f32; };
-f32x3 :: struct { x: f32; y: f32; z: f32; };
-f32x4 :: struct { x: f32; y: f32; z: f32; w: f32; };
+f32x2 :: struct { x: f32; y: f32; #overlay (x) r: f32; #overlay (y) g: f32; };
+f32x3 :: struct { x: f32; y: f32; z: f32; #overlay (x) xy: f32x2; #overlay (y) yz: f32x2;
+   #overlay (x) r: f32; #overlay (y) g: f32; #overlay (z) b: f32; #overlay (x) rg: f32x2; #overlay (y) gb: f32x2; };
+f32x4 :: struct { x: f32; y: f32; z: f32; w: f32; #overlay (x) xy: f32x2; #overlay (y) yz: f32x2; #overlay (z) zw: f32x2; #overlay (x) xyz: f32x3; #overlay (y) yzw: f32x3;
+   #overlay (x) r: f32; #overlay (y) g: f32; #overlay (z) b: f32; #overlay (w) a: f32; #overlay (x) rg: f32x2; #overlay (y) gb: f32x2; #overlay (z) ba: f32x2; #overlay (x) rgb: f32x3; #overlay (y) gba: f32x3; };
 
 f64   :: float64;
-f64x2 :: struct { x: f64; y: f64; };
-f64x3 :: struct { x: f64; y: f64; z: f64; };
-f64x4 :: struct { x: f64; y: f64; z: f64; w: f64; };
+f64x2 :: struct { x: f64; y: f64; #overlay (x) r: f64; #overlay (y) g: f64; };
+f64x3 :: struct { x: f64; y: f64; z: f64; #overlay (x) xy: f64x2; #overlay (y) yz: f64x2;
+   #overlay (x) r: f64; #overlay (y) g: f64; #overlay (z) b: f64; #overlay (x) rg: f64x2; #overlay (y) gb: f64x2; };
+f64x4 :: struct { x: f64; y: f64; z: f64; w: f64; #overlay (x) xy: f64x2; #overlay (y) yz: f64x2; #overlay (z) zw: f64x2; #overlay (x) xyz: f64x3; #overlay (y) yzw: f64x3;
+   #overlay (x) r: f64; #overlay (y) g: f64; #overlay (z) b: f64; #overlay (w) a: f64; #overlay (x) rg: f64x2; #overlay (y) gb: f64x2; #overlay (z) ba: f64x2; #overlay (x) rgb: f64x3; #overlay (y) gba: f64x3; };
 
 // if you define matrix types like these then you cant define operators on them.
 // yikes. so two options here:
@@ -260,6 +290,20 @@ SpirvIntrinsics :: struct {
    return r;
 } @%
 END, VECTOR_CAST_NAME, INTRINSIC_NOTE_NAME);
+
+   // swizzle(v, "zyx") is v.zyx, swizzle(*v, "xz", value) is v.xz = value. the bodies are the cpu implementation.
+   #insert #run sprint(#string END
+%1 :: (v: $V, $components: string) -> $R #modify { ok, message, type := SwizzleIsAllowed(V, components, false); if (ok) R = type; return ok, message; } {
+   result: R;
+   #insert #run SwizzleBody(components, false);
+   return result;
+} @%2
+
+%1 :: (v: *$V, $components: string, value: $R) #modify { ok, message, type := SwizzleIsAllowed(V, components, true); if (ok) R = type; return ok, message; } {
+   copy := value; // jai can pass it by reference, it can be a part of v
+   #insert #run SwizzleBody(components, true);
+} @%2
+END, SWIZZLE_NAME, INTRINSIC_NOTE_NAME);
 
    MeshPerVertex :: struct {
       position:   f32x4;
@@ -1029,16 +1073,27 @@ INTRINSICS_VARIABLE_NAME :: "spirvIntrinsics";
 
 VECTOR_CAST_NAME :: "vectorcast";
 
-// the #modify of vectorcast: both are vector types (x, y, z, w of one integer or float type) with the same number of components
+// the number of components if it is a vector type (x, y, z, w of one type, and the #overlay members), 0 if it is not
+VectorComponentCount :: (type: *Type_Info) -> int {
+   if (type.type != .STRUCT) return 0;
+   members := (cast(*Type_Info_Struct) type).members;
+   count := 0;
+   while count < members.count && !(members[count].flags & .OVERLAY)  count += 1;
+   if (count < 2 || count > 4) return 0;
+
+   component := members[0].type;
+   if (component.type != .INTEGER && component.type != .FLOAT && component.type != .BOOL) return 0;
+   for 0..count - 1  if (members[it].name != slice("xyzw", it, 1) || members[it].type != component) return 0;
+   for count..members.count - 1  if (!(members[it].flags & .OVERLAY)) return 0;
+   return count;
+}
+
+// the #modify of vectorcast: both are vector types of integers or floats with the same number of components
 VectorCastIsAllowed :: (to: Type, from: Type) -> bool, string {
    ComponentCount :: (type: *Type_Info) -> int {
-      if (type.type != .STRUCT) return 0;
-      tis := cast(*Type_Info_Struct) type;
-      if (tis.members.count < 2 || tis.members.count > 4) return 0;
-      component := tis.members[0].type;
-      if (component.type != .INTEGER && component.type != .FLOAT) return 0;
-      for tis.members  if (it.name != slice("xyzw", it_index, 1) || it.type != component) return 0;
-      return tis.members.count;
+      count := VectorComponentCount(type);
+      if (count > 0 && (cast(*Type_Info_Struct) type).members[0].type.type == .BOOL) return 0;
+      return count;
    }
 
    toCount := ComponentCount(cast(*Type_Info) to);
@@ -1047,6 +1102,64 @@ VectorCastIsAllowed :: (to: Type, from: Type) -> bool, string {
    if (fromCount == 0)      return false, tprint("% converts a vector of integers or floats (f32x3, s32x2...), not %. use cast for a scalar", VECTOR_CAST_NAME, from);
    if (toCount != fromCount) return false, tprint("% converts each component, % and % dont have the same number of components", VECTOR_CAST_NAME, to, from);
    return true, "";
+}
+
+SWIZZLE_NAME :: "swizzle";
+
+// the index of a component of a vector, -1 if there is no such component. rgba are other names of xyzw
+VectorComponentIndex :: (name: u8) -> int {
+   if name == {
+      case #char "x"; #through;
+      case #char "r"; return 0;
+      case #char "y"; #through;
+      case #char "g"; return 1;
+      case #char "z"; #through;
+      case #char "b"; return 2;
+      case #char "w"; #through;
+      case #char "a"; return 3;
+   }
+   return -1;
+}
+
+// the #modify of swizzle. the type is the vector type of the components: f32x2 for the "xz" of a f32x4
+SwizzleIsAllowed :: (vector: Type, components: string, isWrite: bool) -> bool, string, Type {
+   IsColorName :: (name: u8) -> bool { return name == #char "r" || name == #char "g" || name == #char "b" || name == #char "a"; }
+
+   count := VectorComponentCount(cast(*Type_Info) vector);
+   if (count == 0) return false, tprint("% takes a vector (f32x3, s32x2...), not %", SWIZZLE_NAME, vector), void;
+   if (components.count < 2 || components.count > 4) return false, tprint("% takes 2 to 4 components (\"xz\", \"zyx\"...), not \"%\". one component is v.x", SWIZZLE_NAME, components), void;
+
+   for components {
+      index := VectorComponentIndex(it);
+      if (index == -1 || index >= count) return false, tprint("% has no component '%' (the \"%\" of %). its components are \"%\" or \"%\"", vector, slice(components, it_index, 1), components, SWIZZLE_NAME, slice("xyzw", 0, count), slice("rgba", 0, count)), void;
+      if (IsColorName(it) != IsColorName(components[0])) return false, tprint("\"%\" mixes the names xyzw and rgba, use one of them", components), void;
+      if (!isWrite) continue;
+      for previous: 0..it_index - 1  if (components[previous] == it) return false, tprint("\"%\" writes component '%' twice", components, slice(components, it_index, 1)), void;
+   }
+
+   Vectors :: struct { component: Type; vectors: [3] Type; }
+   VECTORS :: Vectors.[
+      .{ bool, .[bool2, bool3, bool4] },
+      .{ u8,   .[u8x2,  u8x3,  u8x4]  }, .{ s8,  .[s8x2,  s8x3,  s8x4]  },
+      .{ u16,  .[u16x2, u16x3, u16x4] }, .{ s16, .[s16x2, s16x3, s16x4] },
+      .{ u32,  .[u32x2, u32x3, u32x4] }, .{ s32, .[s32x2, s32x3, s32x4] },
+      .{ u64,  .[u64x2, u64x3, u64x4] }, .{ s64, .[s64x2, s64x3, s64x4] },
+      .{ f32,  .[f32x2, f32x3, f32x4] }, .{ f64, .[f64x2, f64x3, f64x4] },
+   ];
+   component := (cast(*Type_Info_Struct) vector).members[0].type;
+   for VECTORS  if (cast(*Type_Info) it.component == component) return true, "", it.vectors[components.count - 2];
+   return false, tprint("% is not a vector type of this module", vector), void;
+}
+
+// the cpu implementation of swizzle
+SwizzleBody :: (components: string, isWrite: bool) -> string {
+   builder: String_Builder;
+   for 0..components.count - 1 {
+      name := slice("xyzw", VectorComponentIndex(components[it]), 1); // the members are xyzw, also for "rgba"
+      if (isWrite) print_to_builder(*builder, "v.% = copy.%;\n",   name, slice("xyzw", it, 1));
+      else         print_to_builder(*builder, "result.% = v.%;\n", slice("xyzw", it, 1), name);
+   }
+   return builder_to_string(*builder);
 }
 
 MESH_VERTICES_NAME                        :: "meshvertices";
