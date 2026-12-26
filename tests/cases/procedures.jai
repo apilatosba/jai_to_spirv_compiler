@@ -9,6 +9,12 @@ libc_ :: #system_library "libc";
 PCP :: (f: (s32) -> s32, x: s32) -> s32 { return f(x); }
 PCPC :: ($f: (s32) -> s32, x: s32) -> s32 { return f(x); }
 PS :: struct { f: (s32) -> s32; a: s32; }
+PPM  :: struct { f: (s32) -> s32; k: s32; }
+PPMP :: struct { f: (*s32) -> s32; k: s32; }
+PPMV :: struct { f: () -> (); k: s32; }
+PPMA :: struct { f: [2] (s32) -> s32; k: s32; }
+PPMI :: struct { f: *(s32) -> s32; k: s32; }
+PPMB :: struct { p: *PPM; k: s32; }
 PCT :: (x: s32) -> s32 #compile_time { return 5; }
 PVA :: (args: ..s32) -> s32 { return 1; }
 PMO :: (x: $T) -> T #modify { T = s32; return true; } { return x * 2; }
@@ -219,3 +225,59 @@ Procedures_AssignUntypedLiterals :: (data: *TestData) {
    a, b = .{}, .{};
    OutF(data, a.t + b.t);
 } @compileerror @"write the type of the literal instead: PH.{ ... }"
+
+// there are no procedure pointers in spirv, a struct that has one is an error even if the shader doesnt use the member
+
+Procedures_PointerMemberLocal :: (data: *TestData) {
+   w: PPM;
+   w.k = 3;
+   Out(data, w.k);
+} @compileerror @"PPM.f is a procedure pointer"
+
+Procedures_PointerMemberBuffer :: (data: *TestData) {
+   p := cast(*PPM) data.memory;
+   p.k = 3;
+   Out(data, p.k);
+} @compileerror @"PPM.f is a procedure pointer"
+
+Procedures_PointerMemberTakesPointer :: (data: *TestData) {
+   w: PPMP;
+   w.k = 3;
+   Out(data, w.k);
+} @compileerror @"PPMP.f is a procedure pointer"
+
+// () -> () is also the type of the entry point
+Procedures_PointerMemberNoArguments :: (data: *TestData) {
+   w: PPMV;
+   w.k = 3;
+   Out(data, w.k);
+} @compileerror @"PPMV.f is a procedure pointer"
+
+Procedures_PointerMemberArray :: (data: *TestData) {
+   p := cast(*PPMA) data.memory;
+   p.k = 3;
+   Out(data, p.k);
+} @compileerror @"PPMA.f is a procedure pointer"
+
+Procedures_PointerMemberIndirect :: (data: *TestData) {
+   p := cast(*PPMI) data.memory;
+   p.k = 3;
+   Out(data, p.k);
+} @compileerror @"PPMI.f is a procedure pointer"
+
+// the struct is only reached through a pointer the shader doesnt follow
+Procedures_PointerMemberBehindPointer :: (data: *TestData) {
+   p := cast(*PPMB) data.memory;
+   p.k = 3;
+   Out(data, p.k);
+} @compileerror @"PPM.f is a procedure pointer"
+
+Procedures_PointerMemberRead :: (data: *TestData) {
+   p := cast(*PPM) data.memory;
+   Out(data, p.f == null);
+} @compileerror @"there are no procedure pointers in spirv"
+
+Procedures_PointerLocalArray :: (data: *TestData) {
+   f: [2] (s32) -> s32;
+   Out(data, 1);
+} @compileerror @"there are no procedure pointers in spirv"

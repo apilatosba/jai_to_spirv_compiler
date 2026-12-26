@@ -6709,6 +6709,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
                   tip.storageClass
                );
             } else {
+               AssertNotProcedurePointer(tip.pointerTo);
                pointerToIdentifier: Identifier = .{ type = ._Type, _type = GetPointeeMemoryType(tip) };
 
                WriteTypeOrVariableOrConstant(data, b, pointerToIdentifier);
@@ -6742,6 +6743,8 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             for GetSpirvStructMembers(tis) {
                assert((it.flags & .OVERLAY) == 0, "%.% is an #overlay of another member, the members of a spirv struct cant overlap. use a union", tis.name, it.name);
 
+               AssertNotProcedurePointer(it.type, tis, it.name);
+
                memberType := ConvertJaiTypeIfNecessary(it.type, it.notes);
                if (ti.type == TYPE_INFO_DECORATIONLESS_COPY_OF_STRUCT_TAG) memberType = GetFunctionStorageClassType(memberType);
                if (!CompareType(tis, cast(*Type_Info) SpirvIntrinsics.MeshPerPrimitive)) memberType = GetMemoryType(memberType); // its cullPrimitive is a builtin
@@ -6765,10 +6768,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             return;
          }
 
-         // TODO
-         // i guess this part is incomplete. it doesnt work with new storage class types.
-         // in that regard i think GetReturnTypeIdentifier needs more information than just the Type_Info.
-         //    - apila, 29/04/26
+         // the type of a spirv function (see GetFunctionSpirvType). a procedure pointer never gets here (see AssertNotProcedurePointer)
          if (ti.type == .PROCEDURE) {
             tip := cast(*Type_Info_Procedure) ti;
 
@@ -6780,7 +6780,7 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             array_add(*operands, GetSSAId(data, returnTypeIdentifier));
 
             for tip.argument_types {
-               assert(it.type != .POINTER, "function takes a pointer. not implemented yet!");
+               assert(it.type != .POINTER); // they are TypeInfoPointer (see GetFunctionSpirvType)
 
                argumentType := it;
                argumentTypeIdentifier: Identifier = .{ type = ._Type, _type = argumentType };
@@ -8080,12 +8080,6 @@ GenerateLiteral :: (data: *CompilationData, node: *Code_Node, general: *BuilderT
             assert(false, "type: %, loc: %", type.type, GetLocationString(node));
          }
 
-      // TODO
-      // if struct contains pointers and struct literal contains something like null
-      // it is not handled and will not work. fix that
-      //
-      // GetAutoCastAdditionalData prolly needs to take the whole member not just the type of it
-      //       - apila, 26/04/26
       case .STRUCT;
          type := GetNodeType(node);
          AssertStructLiteralHasType(data, cl, additionalData.spirvShouldHaveBeenType);
@@ -13232,6 +13226,9 @@ alignof :: (type: *Type_Info) -> s64 {
 
       case TYPE_INFO_RUNTIME_ARRAY_TAG;
          return alignof((cast(*TypeInfoRuntimeArray) type).elementType);
+
+      case .PROCEDURE;
+         AssertNotProcedurePointer(type);
    }
 
    assert(false, "type: %", type.type);
@@ -13257,6 +13254,25 @@ GetMemoryType :: (type: *Type_Info) -> *Type_Info {
    if (!IsBoolOrBoolVector(type)) return type;
    info := GetNumericInfo(type);
    return GetNumericType(.Unsigned, 8, info.components);
+}
+
+// there are no procedure pointers in spirv. without this a member (or an array, or a pointer) of a procedure type would use the OpTypeFunction, which is invalid spirv.
+// they are not emulated (an id and a switch) because a buffer the cpu filled has the address of a cpu procedure in it, the wrong procedure would be called silently.
+AssertNotProcedurePointer :: (type: *Type_Info, tis: *Type_Info_Struct = null, memberName := "") {
+   current := type;
+   while true {
+      current = UnwindVariantsAllTheWay(current);
+      if current.type == {
+         case .POINTER;              current = (cast(*Type_Info_Pointer) current).pointer_to;
+         case TYPE_INFO_POINTER_TAG; current = (cast(*TypeInfoPointer) current).pointerTo;
+         case .ARRAY;                current = (cast(*Type_Info_Array) current).element_type;
+         case;                       break;
+      }
+   }
+   if (current.type != .PROCEDURE) return;
+
+   if (tis != null) assert(false, "%.% is a procedure pointer, there are no procedure pointers in spirv. a struct that has one cant be used in a shader, even if the shader doesnt use the member. use an enum and a switch instead", tis.name, memberName);
+   assert(false, "there are no procedure pointers in spirv. only a procedure that is known at compile time can be called");
 }
 
 // the type an OpTypePointer points to
