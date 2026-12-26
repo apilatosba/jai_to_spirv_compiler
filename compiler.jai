@@ -8,7 +8,6 @@
 #import "Hash";
 #import "File";
 #import "Process";
-#import "SpirvTools";
 
 ProcessMessage :: (message: *Message) {
    if message.kind == {
@@ -1213,12 +1212,7 @@ IsProcedureShaderEntryPoint :: (header: *Code_Procedure_Header) -> bool {
 
 SSAId :: #type,distinct u32;
 
-BuilderType :: #run -> Type {
-   if #complete SPIRV_BUILDER_TYPE == {
-      case .Byte; return [..] u32; // list of words. one word is 4 bytes
-      case .String; return String_Builder;
-   }
-}
+BuilderType :: [..] u32; // the words of spirv, one word is 4 bytes
 
 //
 // a pointer in the gpu program.
@@ -2153,28 +2147,26 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
    AssertCallsCantSkipDefers(*data);
 
    b: BuilderType;
-   #if SPIRV_BUILDER_TYPE == .Byte {
-      MAGIC_NUMBER: u32 : 0x07230203;
-      array_add(*b, MAGIC_NUMBER);
-      array_add(*b, (1 << 16) | (6 << 8)); // version 1.6
-      array_add(*b, xx SpvSourceLanguage.ApilaJai);
+   MAGIC_NUMBER: u32 : 0x07230203;
+   array_add(*b, MAGIC_NUMBER);
+   array_add(*b, (1 << 16) | (6 << 8)); // version 1.6
+   array_add(*b, xx SpvSourceLanguage.ApilaJai);
 
-      //
-      // there are two approaches to determining the ssa id bound:
-      //    - dont write now. write it after you are done generating everything
-      //    - after you traverse the syntax tree before calling WriteTypeOrVariableOrConstant
-      //       call another function that generates ssa ids for all dependencies recursively, so that way you make sure all the ssa ids are generated
-      //
-      // this problem arises becuase i lazily discover the dependencies of types in the WriteTypeOrVariableOrConstant function during i output stuff
-      // i think the second approach is the proper one because you are sure ids are stabilized before you started outputting which i think should be the case
-      // and a better design. and this also helps some other stages prolly (right now i do reordering for that reason, reordering wouldnt be necessary with this design).
-      // but im going with the post patch approach because it is easier to implement for now. if i need the ids to be fully generated for some other reason then i will change it but for now it is okay Clueless.
-      //
-      //                - apila, 06/05/26
-      //
-      array_add(*b, SSA_ID_BOUND_PLACEHOLDER);
-      array_add(*b, 0);
-   }
+   //
+   // there are two approaches to determining the ssa id bound:
+   //    - dont write now. write it after you are done generating everything
+   //    - after you traverse the syntax tree before calling WriteTypeOrVariableOrConstant
+   //       call another function that generates ssa ids for all dependencies recursively, so that way you make sure all the ssa ids are generated
+   //
+   // this problem arises becuase i lazily discover the dependencies of types in the WriteTypeOrVariableOrConstant function during i output stuff
+   // i think the second approach is the proper one because you are sure ids are stabilized before you started outputting which i think should be the case
+   // and a better design. and this also helps some other stages prolly (right now i do reordering for that reason, reordering wouldnt be necessary with this design).
+   // but im going with the post patch approach because it is easier to implement for now. if i need the ids to be fully generated for some other reason then i will change it but for now it is okay Clueless.
+   //
+   //                - apila, 06/05/26
+   //
+   array_add(*b, SSA_ID_BOUND_PLACEHOLDER);
+   array_add(*b, 0);
 
    if type == {
       case .Task;
@@ -2501,9 +2493,6 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
    for data.debugStrings  WriteSingleInstruction(*b, .String, it.ssaId, it.text);
 
    // annotations (decorations)
-   #if SPIRV_BUILDER_TYPE == .String {
-      print_to_builder(*b, "\n; annotations (decorations)\n");
-   }
 
    if (type == .Mesh) {
       WriteSingleInstruction(
@@ -2624,18 +2613,6 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
       case; assert(false, "should have been unreachable because of the outer case.");
    }
 
-   // print_to_builder(*b, "OpDecorate \%% Block\n",
-   //                      GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) PushData })
-   // );
-   // print_to_builder(*b, "OpMemberDecorate \%% 0 Offset 0\n", // task data pointer
-   //                      GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) PushData })
-   // );
-   // print_to_builder(*b, "OpMemberDecorate \%% 1 Offset 8\n", // mesh data pointer
-   //                      GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) PushData })
-   // );
-   // print_to_builder(*b, "OpMemberDecorate \%% 2 Offset 16\n", // fragment data pointer
-   //                      GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) PushData })
-   // );
    GetSSAId(*data, .{ type = ._Type, _type = cast(*Type_Info) MeshPipelinePushData });
 
    if (type == .Mesh) {
@@ -2735,19 +2712,12 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
 
    typesConstantsVariablesBuilder: BuilderType;
 
-   #if SPIRV_BUILDER_TYPE == .String {
-      print_to_builder(*b, "\n; Types, variables and constants\n");
-   }
-
    for typesConstantsVariables {
       WriteTypeOrVariableOrConstant(*data, *typesConstantsVariablesBuilder, it);
    }
 
 
    // struct annotate infos
-   #if SPIRV_BUILDER_TYPE == .String {
-      print_to_builder(*b, "\n; struct annotate infos\n");
-   }
 
    // fixed arrays used in buffers. local ones are decorationless copies (see decorationlessArrays)
    for ssaId, identifier: data.identifierToSSAId {
@@ -2881,42 +2851,16 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
 
 
    // functions
-   #if SPIRV_BUILDER_TYPE == .String {
-      print_to_builder(*b, "\n; functions\n");
-   }
 
    AppendAndStealBuffers(*b, *functionsBuilder);
 
-   #if SPIRV_BUILDER_TYPE == {
-      case .String;
-         spirvasm := builder_to_string(*b);
-         spirvContext := spvContextCreate(.SPV_ENV_VULKAN_1_4);
-         defer spvContextDestroy(spirvContext);
+   assert(b[3] == SSA_ID_BOUND_PLACEHOLDER);
+   b[3] = xx (data.ssaIota + 1); // +1 because bound is not inclusive
 
-         spirvOut: spv_binary;
-         spirvDiagnostics: spv_diagnostic;
-         spirvResult := spvTextToBinary(spirvContext, spirvasm.data, xx spirvasm.count, *spirvOut, *spirvDiagnostics);
-         assert(spirvResult == .SUCCESS, "result: %", spirvResult);
-
-         WORD_LENGTH :: size_of(type_of(spirvOut.code.*));
-         assert(WORD_LENGTH == 4, "WORD_LENGTH: %", WORD_LENGTH);
-
-         return .{
-            data = xx spirvOut.code,
-            count = xx spirvOut.wordCount * WORD_LENGTH
-         }, null;
-
-      case .Byte;
-         assert(b[3] == SSA_ID_BOUND_PLACEHOLDER);
-         b[3] = xx (data.ssaIota + 1); // +1 because bound is not inclusive
-
-         return .{
-            data = xx b.data,
-            count = b.count * size_of(type_of(b[69])),
-         }, null;
-
-      case; assert(false, "not yet implemented! type: %", SPIRV_BUILDER_TYPE);
-   }
+   return .{
+      data = xx b.data,
+      count = b.count * size_of(type_of(b[69])),
+   }, null;
 }
 
 // in depth first order
@@ -3037,25 +2981,12 @@ AddFixedArray :: (typeName: string, size: int, elementTypeName: string) {
 }
 
 AppendBuffers :: (builder: *BuilderType, appendFrom: *BuilderType) {
-   #if SPIRV_BUILDER_TYPE == .String {
-      s := builder_to_string(appendFrom, do_reset = false);
-      append(builder, s);
-   } else #if SPIRV_BUILDER_TYPE == .Byte {
-      array_add(builder, .. stealFrom.*);
-   } else {
-      #assert(false, "not implemented yet! type: %", SPIRV_BUILDER_TYPE);
-   }
+   array_add(builder, .. stealFrom.*);
 }
 
 AppendAndStealBuffers :: (builder: *BuilderType, stealFrom: *BuilderType) {
-   #if SPIRV_BUILDER_TYPE == .String {
-      append_and_steal_buffers(builder, stealFrom);
-   } else #if SPIRV_BUILDER_TYPE == .Byte {
-      array_add(builder, .. stealFrom.*);
-      array_reset(stealFrom);
-   } else {
-      #assert(false, "not implemented yet! type: %", SPIRV_BUILDER_TYPE);
-   }
+   array_add(builder, .. stealFrom.*);
+   array_reset(stealFrom);
 }
 
 IsBranchInstruction :: inline (op: SpvOp) -> bool {
@@ -3104,3103 +3035,1505 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       assert(!IsVectorPart(it.value_pointer.(*SSAId).*), "% cant use the address of a part of a vector (*v.xy) that is not in buffer memory, it is not a pointer in spirv (see VectorPart)", op);
    }
 
-   #if SPIRV_BUILDER_TYPE == .String {
-      if op == {
-         case .Capability; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SpvCapability);
+   if op == {
+      case .Capability; {
+         assert(operands.count == 1);
+         assert(operands[0].type == cast(*Type_Info) SpvCapability);
 
-            capability := operands[0].value_pointer.(*SpvCapability).*;
+         capability := operands[0].value_pointer.(*SpvCapability).*;
+         array_add(b, OpWordCount(op, operands.count), cast(u32) capability);
+      }
 
-            capabilityString := SpvCapabilityToString(capability);
-            print_to_builder(b, "OpCapability %\n", capabilityString);
+      case .Extension; {
+         assert(operands.count == 1);
+         assert(operands[0].type == cast(*Type_Info) string);
+
+         extension := operands[0].value_pointer.(*string).*;
+
+         buffer := ToSpirvString(extension);
+         operandCount := buffer.count;
+
+         array_add(b, OpWordCount(op, operandCount));
+         array_add(b, .. buffer);
+      }
+
+      case .ExtInstImport; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) string);
+
+         result := operands[0].value_pointer.(*SSAId).*;
+         import := operands[1].value_pointer.(*string).*;
+
+         buffer := ToSpirvString(import);
+
+         operandCount := operands.count - 1 + buffer.count; // -1 for double coounting the first word of "import"
+
+         array_add(b, OpWordCount(op, operandCount), cast(u32) result);
+         array_add(b, .. buffer);
+      }
+
+      case .String; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) string);
+
+         result := operands[0].value_pointer.(*SSAId).*;
+         text := operands[1].value_pointer.(*string).*;
+         buffer := ToSpirvString(text);
+
+         array_add(b, OpWordCount(op, 1 + buffer.count), cast(u32) result);
+         array_add(b, .. buffer);
+      }
+
+      case .MemoryModel; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SpvAddressingModel);
+         assert(operands[1].type == cast(*Type_Info) SpvMemoryModel);
+
+         addressingModel := operands[0].value_pointer.(*SpvAddressingModel).*;
+         memoryModel     := operands[1].value_pointer.(*SpvMemoryModel).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) addressingModel, cast(u32) memoryModel);
+      }
+
+      case .EntryPoint; {
+         assert(operands.count >= 3);
+         assert(operands[0].type == cast(*Type_Info) SpvExecutionModel);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) string);
+
+         executionModel := operands[0].value_pointer.(*SpvExecutionModel).*;
+         entryPoint     := operands[1].value_pointer.(*SSAId).*;
+         name           := operands[2].value_pointer.(*string).*;
+
+         buffer := ToSpirvString(name);
+
+         operandCount := operands.count - 1 + buffer.count; // -1 for double coounting the first word of "name"
+
+         array_add(b, OpWordCount(op, operandCount), cast(u32) executionModel, cast(u32) entryPoint);
+         array_add(b, .. buffer);
+
+         for 3..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            operand := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx operand);
          }
+      }
 
-         case .Extension; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) string);
+      case .ExecutionModeId; {
+         assert(operands.count >= 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SpvExecutionMode);
 
-            extension := operands[0].value_pointer.(*string).*;
+         entryPoint    := operands[0].value_pointer.(*SSAId).*;
+         executionMode := operands[1].value_pointer.(*SpvExecutionMode).*;
 
-            print_to_builder(b, "OpExtension \"%\"\n", extension);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) entryPoint, cast(u32) executionMode);
+
+         for 2..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            operand := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx operand);
          }
+      }
 
-         case .ExtInstImport; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) string);
+      case .ExecutionMode; {
+         assert(operands.count >= 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SpvExecutionMode);
 
-            result := operands[0].value_pointer.(*SSAId).*;
-            import := operands[1].value_pointer.(*string).*;
+         entryPoint    := operands[0].value_pointer.(*SSAId).*;
+         executionMode := operands[1].value_pointer.(*SpvExecutionMode).*;
 
-            print_to_builder(b, "\%% = OpExtInstImport \"%\"\n", result, import);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) entryPoint, cast(u32) executionMode);
+
+         for 2..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) int);
+
+            operand := operands[it].value_pointer.(*int).*;
+            array_add(b, xx operand);
          }
+      }
 
-         case .String; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) string);
+      case .Decorate; {
+         assert(operands.count >= 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SpvDecoration);
 
-            result := operands[0].value_pointer.(*SSAId).*;
-            text := operands[1].value_pointer.(*string).*;
+         target     := operands[0].value_pointer.(*SSAId).*;
+         decoration := operands[1].value_pointer.(*SpvDecoration).*;
 
-            print_to_builder(b, "\%% = OpString \"", result);
-            for 0..text.count - 1 {
-               if (text[it] == #char "\"" || text[it] == #char "\\") print_to_builder(b, "\\");
-               print_to_builder(b, "%", string.{ 1, text.data + it });
-            }
-            print_to_builder(b, "\"\n");
-         }
+         array_add(b, OpWordCount(op, operands.count), cast(u32) target, cast(u32) decoration);
 
-         case .MemoryModel; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SpvAddressingModel);
-            assert(operands[1].type == cast(*Type_Info) SpvMemoryModel);
+         for 2..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) int || operands[it].type == cast(*Type_Info) SpvBuiltIn);
 
-            addressingModel := operands[0].value_pointer.(*SpvAddressingModel).*;
-            memoryModel     := operands[1].value_pointer.(*SpvMemoryModel).*;
-
-            addressingModelString := SpvAddressingModelToString(addressingModel);
-            memoryModelString := SpvMemoryModelToString(memoryModel);
-
-            print_to_builder(b, "OpMemoryModel % %\n", addressingModelString, memoryModelString);
-         }
-
-         case .EntryPoint; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SpvExecutionModel);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) string);
-
-            executionModel := operands[0].value_pointer.(*SpvExecutionModel).*;
-            entryPoint     := operands[1].value_pointer.(*SSAId).*;
-            name           := operands[2].value_pointer.(*string).*;
-
-            executionModelString := SpvExecutionModelToString(executionModel);
-
-            print_to_builder(b, "OpEntryPoint % \%% \"%\"", executionModelString, entryPoint, name);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               operand := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", operand);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .ExecutionModeId; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvExecutionMode);
-
-            entryPoint    := operands[0].value_pointer.(*SSAId).*;
-            executionMode := operands[1].value_pointer.(*SpvExecutionMode).*;
-
-            executionModeString := SpvExecutionModeToString(executionMode);
-
-            print_to_builder(b, "OpExecutionModeId \%% %", entryPoint, executionModeString);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               operand := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", operand);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .ExecutionMode; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvExecutionMode);
-
-            entryPoint    := operands[0].value_pointer.(*SSAId).*;
-            executionMode := operands[1].value_pointer.(*SpvExecutionMode).*;
-
-            executionModeString := SpvExecutionModeToString(executionMode);
-
-            print_to_builder(b, "OpExecutionMode \%% %", entryPoint, executionModeString);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int);
-
+            if (operands[it].type == cast(*Type_Info) int) {
                operand := operands[it].value_pointer.(*int).*;
-               print_to_builder(b, " %", operand);
+               array_add(b, xx operand);
+            } else if (operands[it].type == cast(*Type_Info) SpvBuiltIn) {
+               operand := operands[it].value_pointer.(*SpvBuiltIn).*;
+               array_add(b, xx operand);
             }
-
-            print_to_builder(b, "\n");
          }
+      }
 
-         case .Decorate; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvDecoration);
+      case .MemberDecorate; {
+         assert(operands.count >= 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) int);
+         assert(operands[2].type == cast(*Type_Info) SpvDecoration);
 
-            target     := operands[0].value_pointer.(*SSAId).*;
-            decoration := operands[1].value_pointer.(*SpvDecoration).*;
+         structType := operands[0].value_pointer.(*SSAId).*;
+         member     := operands[1].value_pointer.(*int).*;
+         decoration := operands[2].value_pointer.(*SpvDecoration).*;
 
-            decorationString := SpvDecorationToString(decoration);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) structType, cast(u32) member, cast(u32) decoration);
 
-            print_to_builder(b, "OpDecorate \%% %", target, decorationString);
+         for 3..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SpvBuiltIn || operands[it].type == cast(*Type_Info) int);
 
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int || operands[it].type == cast(*Type_Info) SpvBuiltIn);
-
-               if (operands[it].type == cast(*Type_Info) int) {
-                  operand := operands[it].value_pointer.(*int).*;
-                  print_to_builder(b, " %", operand);
-               } else if (operands[it].type == cast(*Type_Info) SpvBuiltIn) {
-                  operand := operands[it].value_pointer.(*SpvBuiltIn).*;
-                  operandString := SpvBuiltInToString(operand);
-                  print_to_builder(b, " %", operandString);
-               }
+            if (operands[it].type == cast(*Type_Info) SpvBuiltIn) {
+               builtin := operands[it].value_pointer.(*SpvBuiltIn).*;
+               array_add(b, xx builtin);
+            } else if (operands[it].type == cast(*Type_Info) int) {
+               operand := operands[it].value_pointer.(*int).*;
+               array_add(b, xx operand);
             }
-
-            print_to_builder(b, "\n");
          }
+      }
 
-         case .MemberDecorate; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) int);
-            assert(operands[2].type == cast(*Type_Info) SpvDecoration);
+      case .DecorateId; {
+         assert(operands.count >= 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SpvDecoration);
 
-            structType := operands[0].value_pointer.(*SSAId).*;
-            member     := operands[1].value_pointer.(*int).*;
-            decoration := operands[2].value_pointer.(*SpvDecoration).*;
+         target     := operands[0].value_pointer.(*SSAId).*;
+         decoration := operands[1].value_pointer.(*SpvDecoration).*;
 
-            decorationString := SpvDecorationToString(decoration);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) target, cast(u32) decoration);
 
-            print_to_builder(b, "OpMemberDecorate \%% % %", structType, member, decorationString);
+         for 2..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
 
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SpvBuiltIn || operands[it].type == cast(*Type_Info) int);
-
-               if (operands[it].type == cast(*Type_Info) SpvBuiltIn) {
-                  builtin := operands[it].value_pointer.(*SpvBuiltIn).*;
-                  builtinString := SpvBuiltInToString(builtin);
-                  print_to_builder(b, " %", builtinString);
-               } else if (operands[it].type == cast(*Type_Info) int) {
-                  operand := operands[it].value_pointer.(*int).*;
-                  print_to_builder(b, " %", operand);
-               }
-            }
-
-            print_to_builder(b, "\n");
+            ssaId := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx ssaId);
          }
+      }
 
-         case .DecorateId; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvDecoration);
+      case .Constant; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type.type == .INTEGER || operands[2].type.type == .FLOAT);
+         assert(operands[2].type.runtime_size == 4 || operands[2].type.runtime_size == 8, "not yet implemented! size: %", operands[2].type.runtime_size);
 
-            target     := operands[0].value_pointer.(*SSAId).*;
-            decoration := operands[1].value_pointer.(*SpvDecoration).*;
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         value      := operands[2];
 
-            decorationString := SpvDecorationToString(decoration);
+         operandCount := operands.count + ifx value.type.runtime_size > 4 then 1 else 0;
+         array_add(b, OpWordCount(op, operandCount), cast(u32) resultType, cast(u32) result);
 
-            print_to_builder(b, "OpDecorateId \%% %", target, decorationString);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               ssaId := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", ssaId);
-            }
-
-            print_to_builder(b, "\n");
+         // for 16 or 8 bits i need to sign extend or just extend to 32 bits
+         if (value.type.runtime_size == 4) {
+            array_add(b, value.value_pointer.(*u32).*);
+         } else if (value.type.runtime_size == 8) {
+            array_add(b, xx (value.value_pointer.(*u64).* & 0xFFFFFFFF));
+            array_add(b, xx (value.value_pointer.(*u64).* >> 32));
+         } else {
+            assert(false);
          }
+      }
 
-         case .Constant; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type.type == .INTEGER || operands[2].type.type == .FLOAT);
+      case .TypeInt; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) int);
+         assert(operands[2].type == cast(*Type_Info) int);
 
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            value      := operands[2];
+         result     := operands[0].value_pointer.(*SSAId).*;
+         width      := operands[1].value_pointer.(*int).*;
+         signedness := operands[2].value_pointer.(*int).*;
 
-            print_to_builder(b, "\%% = OpConstant \%% %\n", result, resultType, value);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) width, cast(u32) signedness);
+      }
+
+      case .TypeFloat; {
+         assert(operands.count == 2 || operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) int);
+
+         result     := operands[0].value_pointer.(*SSAId).*;
+         width      := operands[1].value_pointer.(*int).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) width);
+
+         if (operands.count == 3) {
+            assert(operands[2].type == cast(*Type_Info) SpvFPEncoding);
+
+            encoding := operands[1].value_pointer.(*SpvFPEncoding).*;
+            array_add(b, xx encoding);
          }
+      }
 
-         case .TypeInt; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) int);
-            assert(operands[2].type == cast(*Type_Info) int);
+      case .TypeVector; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) int);
 
-            result     := operands[0].value_pointer.(*SSAId).*;
-            width      := operands[1].value_pointer.(*int).*;
-            signedness := operands[2].value_pointer.(*int).*;
+         result         := operands[0].value_pointer.(*SSAId).*;
+         componentType  := operands[1].value_pointer.(*SSAId).*;
+         componentCount := operands[2].value_pointer.(*int).*;
 
-            print_to_builder(b, "\%% = OpTypeInt % %\n", result, width, signedness);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) componentType, cast(u32) componentCount);
+      }
+
+      case .TypeMatrix; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) int);
+
+         result      := operands[0].value_pointer.(*SSAId).*;
+         columnType  := operands[1].value_pointer.(*SSAId).*;
+         columnCount := operands[2].value_pointer.(*int).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) columnType, cast(u32) columnCount);
+      }
+
+      case .TypeBool; {
+         assert(operands.count == 1);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+
+         result := operands[0].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result);
+      }
+
+      case .TypeStruct; {
+         // spirv specs: "It is valid for the structure to have no members"
+         assert(operands.count >= 1);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+
+         result := operands[0].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result);
+
+         for 1..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            memberType := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx memberType);
          }
+      }
 
-         case .TypeFloat; {
-            assert(operands.count == 2 || operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) int);
+      case .TypeSampledImage; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
 
-            result     := operands[0].value_pointer.(*SSAId).*;
-            width      := operands[1].value_pointer.(*int).*;
+         result    := operands[0].value_pointer.(*SSAId).*;
+         imageType := operands[1].value_pointer.(*SSAId).*;
 
-            print_to_builder(b, "\%% = OpTypeFloat %", result, width);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) imageType);
+      }
 
-            if (operands.count == 3) {
-               assert(operands[2].type == cast(*Type_Info) SpvFPEncoding);
+      case .TypeSampler; {
+         assert(operands.count == 1);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
 
-               encoding := operands[1].value_pointer.(*SpvFPEncoding).*;
-               encodingString := SpvFPEncodingToString(encoding);
-               print_to_builder(b, " %", encodingString);
-            }
+         result := operands[0].value_pointer.(*SSAId).*;
 
-            print_to_builder(b, "\n");
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result);
+      }
+
+      case .TypeImage; {
+         assert(operands.count == 8 || operands.count == 9);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SpvDim);
+         assert(operands[3].type == cast(*Type_Info) int);
+         assert(operands[4].type == cast(*Type_Info) int);
+         assert(operands[5].type == cast(*Type_Info) int);
+         assert(operands[6].type == cast(*Type_Info) int);
+         assert(operands[7].type == cast(*Type_Info) SpvImageFormat);
+
+         result      := operands[0].value_pointer.(*SSAId).*;
+         sampledType := operands[1].value_pointer.(*SSAId).*;
+         dim         := operands[2].value_pointer.(*SpvDim).*;
+         depth       := operands[3].value_pointer.(*int).*;
+         arrayed     := operands[4].value_pointer.(*int).*;
+         ms          := operands[5].value_pointer.(*int).*;
+         sampled     := operands[6].value_pointer.(*int).*;
+         imageFormat := operands[7].value_pointer.(*SpvImageFormat).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) sampledType, cast(u32) dim, cast(u32) depth, cast(u32) arrayed, cast(u32) ms, cast(u32) sampled, cast(u32) imageFormat);
+
+         if (operands.count == 9) {
+            assert(operands[8].type == cast(*Type_Info) SpvAccessQualifier);
+
+            accessQualifier := operands[8].value_pointer.(*SpvAccessQualifier).*;
+            array_add(b, xx accessQualifier);
          }
+      }
 
-         case .TypeVector; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) int);
+      case .TypeRuntimeArray; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
 
-            result         := operands[0].value_pointer.(*SSAId).*;
-            componentType  := operands[1].value_pointer.(*SSAId).*;
-            componentCount := operands[2].value_pointer.(*int).*;
+         result      := operands[0].value_pointer.(*SSAId).*;
+         elementType := operands[1].value_pointer.(*SSAId).*;
 
-            print_to_builder(b, "\%% = OpTypeVector \%% %\n", result, componentType, componentCount);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) elementType);
+      }
+
+      case .TypeUntypedPointerKHR; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SpvStorageClass);
+
+         result       := operands[0].value_pointer.(*SSAId).*;
+         storageClass := operands[1].value_pointer.(*SpvStorageClass).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) storageClass);
+      }
+
+      case .TypePointer; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SpvStorageClass);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         result       := operands[0].value_pointer.(*SSAId).*;
+         storageClass := operands[1].value_pointer.(*SpvStorageClass).*;
+         type         := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) storageClass, cast(u32) type);
+      }
+
+      case .TypeForwardPointer; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SpvStorageClass);
+
+         pointerType  := operands[0].value_pointer.(*SSAId).*;
+         storageClass := operands[1].value_pointer.(*SpvStorageClass).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) pointerType, cast(u32) storageClass);
+      }
+
+      case .TypeFunction; {
+         assert(operands.count >= 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+
+         result     := operands[0].value_pointer.(*SSAId).*;
+         returnType := operands[1].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) returnType);
+
+         for 2..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            parameterType := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx parameterType);
          }
+      }
 
-         case .TypeMatrix; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) int);
+      case .TypeArray; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
 
-            result      := operands[0].value_pointer.(*SSAId).*;
-            columnType  := operands[1].value_pointer.(*SSAId).*;
-            columnCount := operands[2].value_pointer.(*int).*;
+         result      := operands[0].value_pointer.(*SSAId).*;
+         elementType := operands[1].value_pointer.(*SSAId).*;
+         length      := operands[2].value_pointer.(*SSAId).*;
 
-            print_to_builder(b, "\%% = OpTypeMatrix \%% %\n", result, columnType, columnCount);
-         }
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) elementType, cast(u32) length);
+      }
 
-         case .TypeBool; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
+      case .TypeVoid; {
+         assert(operands.count == 1);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
 
-            result := operands[0].value_pointer.(*SSAId).*;
+         result := operands[0].value_pointer.(*SSAId).*;
 
-            print_to_builder(b, "\%% = OpTypeBool\n", result);
-         }
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result);
+      }
 
-         case .TypeStruct; {
-            // spirv specs: "It is valid for the structure to have no members"
-            assert(operands.count >= 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
+      case .Variable; {
+         assert(operands.count == 3 || operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SpvStorageClass);
 
-            result := operands[0].value_pointer.(*SSAId).*;
+         resultType   := operands[0].value_pointer.(*SSAId).*;
+         result       := operands[1].value_pointer.(*SSAId).*;
+         storageClass := operands[2].value_pointer.(*SpvStorageClass).*;
 
-            print_to_builder(b, "\%% = OpTypeStruct", result);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) storageClass);
 
-            for 1..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               memberType := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", memberType);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .TypeSampledImage; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            result    := operands[0].value_pointer.(*SSAId).*;
-            imageType := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpTypeSampledImage \%%\n", result, imageType);
-         }
-
-         case .TypeSampler; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpTypeSampler\n", result);
-         }
-
-         case .TypeImage; {
-            assert(operands.count == 8 || operands.count == 9);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvDim);
-            assert(operands[3].type == cast(*Type_Info) int);
-            assert(operands[4].type == cast(*Type_Info) int);
-            assert(operands[5].type == cast(*Type_Info) int);
-            assert(operands[6].type == cast(*Type_Info) int);
-            assert(operands[7].type == cast(*Type_Info) SpvImageFormat);
-
-            result      := operands[0].value_pointer.(*SSAId).*;
-            sampledType := operands[1].value_pointer.(*SSAId).*;
-            dim         := operands[2].value_pointer.(*SpvDim).*;
-            depth       := operands[3].value_pointer.(*int).*;
-            arrayed     := operands[4].value_pointer.(*int).*;
-            ms          := operands[5].value_pointer.(*int).*;
-            sampled     := operands[6].value_pointer.(*int).*;
-            imageFormat := operands[7].value_pointer.(*SpvImageFormat).*;
-
-            dimString := SpvDimToString(dim);
-            imageFormatString := SpvImageFormatToString(imageFormat);
-
-            print_to_builder(b, "\%% = OpTypeImage \%% % % % % % %", result, sampledType, dimString, depth, arrayed, ms, sampled, imageFormatString);
-
-            if (operands.count == 9) {
-               assert(operands[8].type == cast(*Type_Info) SpvAccessQualifier);
-
-               accessQualifier := operands[8].value_pointer.(*SpvAccessQualifier).*;
-               accessQualifierString := SpvAccessQualifierToString(accessQualifier);
-               print_to_builder(b, " %", accessQualifierString);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .TypeRuntimeArray; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            result      := operands[0].value_pointer.(*SSAId).*;
-            elementType := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpTypeRuntimeArray \%%\n", result, elementType);
-         }
-
-         case .TypeUntypedPointerKHR; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvStorageClass);
-
-            result       := operands[0].value_pointer.(*SSAId).*;
-            storageClass := operands[1].value_pointer.(*SpvStorageClass).*;
-
-            storageClassString := SpvStorageClassToString(storageClass);
-
-            print_to_builder(b, "\%% = OpTypeUntypedPointerKHR %\n", result, storageClassString);
-         }
-
-         case .TypePointer; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvStorageClass);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            result       := operands[0].value_pointer.(*SSAId).*;
-            storageClass := operands[1].value_pointer.(*SpvStorageClass).*;
-            type         := operands[2].value_pointer.(*SSAId).*;
-
-            storageClassString := SpvStorageClassToString(storageClass);
-
-            print_to_builder(b, "\%% = OpTypePointer % \%%\n", result, storageClassString, type);
-         }
-
-         case .TypeForwardPointer; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvStorageClass);
-
-            pointerType  := operands[0].value_pointer.(*SSAId).*;
-            storageClass := operands[1].value_pointer.(*SpvStorageClass).*;
-
-            print_to_builder(b, "OpTypeForwardPointer \%% %\n", pointerType, SpvStorageClassToString(storageClass));
-         }
-
-         case .TypeFunction; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            result     := operands[0].value_pointer.(*SSAId).*;
-            returnType := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpTypeFunction \%%", result, returnType);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               parameterType := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", parameterType);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .TypeArray; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            result      := operands[0].value_pointer.(*SSAId).*;
-            elementType := operands[1].value_pointer.(*SSAId).*;
-            length      := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpTypeArray \%% \%%\n", result, elementType, length);
-         }
-
-         case .TypeVoid; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpTypeVoid\n", result);
-         }
-
-         case .Variable; {
-            assert(operands.count == 3 || operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvStorageClass);
-
-            resultType   := operands[0].value_pointer.(*SSAId).*;
-            result       := operands[1].value_pointer.(*SSAId).*;
-            storageClass := operands[2].value_pointer.(*SpvStorageClass).*;
-
-            storageClassString := SpvStorageClassToString(storageClass);
-
-            print_to_builder(b, "\%% = OpVariable \%% %", result, resultType, storageClassString);
-
-            if (operands.count == 4) {
-               assert(operands[3].type == cast(*Type_Info) SSAId);
-
-               initializer := operands[3].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", initializer);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .UntypedVariableKHR; {
-            assert(operands.count >= 3 || operands.count <= 5);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvStorageClass);
-
-            resultType   := operands[0].value_pointer.(*SSAId).*;
-            result       := operands[1].value_pointer.(*SSAId).*;
-            storageClass := operands[2].value_pointer.(*SpvStorageClass).*;
-
-            storageClassString := SpvStorageClassToString(storageClass);
-
-            print_to_builder(b, "\%% = OpUntypedVariableKHR \%% %", result, resultType, storageClassString);
-
-            if (operands.count > 3) {
-               assert(operands[3].type == cast(*Type_Info) SSAId);
-
-               dataType := operands[3].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", dataType);
-
-               if (operands.count > 4) {
-                  assert(operands[4].type == cast(*Type_Info) SSAId);
-
-                  initializer := operands[4].value_pointer.(*SSAId).*;
-                  print_to_builder(b, " \%%", initializer);
-               }
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .ConstantComposite; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpConstantComposite \%%", result, resultType);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               constituent := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", constituent);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .ConstantTrue; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpConstantTrue \%%\n", result, resultType);
-         }
-
-         case .ConstantFalse; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpConstantFalse \%%\n", result, resultType);
-         }
-
-         case .ConstantNull; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpConstantNull \%%\n", result, resultType);
-         }
-
-         case .ConstantSizeOfEXT; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            type       := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpConstantSizeOfEXT \%% \%%\n", result, resultType, type);
-         }
-
-         case .DPdy; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            p          := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpDPdy \%% \%%\n", result, resultType, p);
-         }
-
-         case .DPdx; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            p          := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpDPdx \%% \%%\n", result, resultType, p);
-         }
-
-         case .Fwidth; #through;
-         case .IsNan; #through;
-         case .IsInf; #through;
-         case .Transpose; {
-            assert(operands.count == 3);
-            for operands  assert(it.type == cast(*Type_Info) SSAId);
-            print_to_builder(b, "\%% = Op% \%% \%%\n", operands[1].value_pointer.(*SSAId).*, op, operands[0].value_pointer.(*SSAId).*, operands[2].value_pointer.(*SSAId).*);
-         }
-
-         case .VectorTimesMatrix; {
-            assert(operands.count == 4);
-            for operands  assert(it.type == cast(*Type_Info) SSAId);
-            print_to_builder(b, "\%% = OpVectorTimesMatrix \%% \%% \%%\n", operands[1].value_pointer.(*SSAId).*, operands[0].value_pointer.(*SSAId).*, operands[2].value_pointer.(*SSAId).*, operands[3].value_pointer.(*SSAId).*);
-         }
-
-         case .Function; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvFunctionControlMask);
+         if (operands.count == 4) {
             assert(operands[3].type == cast(*Type_Info) SSAId);
 
-            resultType      := operands[0].value_pointer.(*SSAId).*;
-            result          := operands[1].value_pointer.(*SSAId).*;
-            functionControl := operands[2].value_pointer.(*SpvFunctionControlMask).*;
-            functionType    := operands[3].value_pointer.(*SSAId).*;
-
-            functionControlString := SpvFunctionControlMaskToString(functionControl);
-
-            print_to_builder(b, "\%% = OpFunction \%% % \%%\n", result, resultType, functionControlString, functionType);
+            initializer := operands[3].value_pointer.(*SSAId).*;
+            array_add(b, xx initializer);
          }
+      }
 
-         case .Label; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
+      case .UntypedVariableKHR; {
+         assert(operands.count >= 3 || operands.count <= 5);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SpvStorageClass);
 
-            result := operands[0].value_pointer.(*SSAId).*;
+         resultType   := operands[0].value_pointer.(*SSAId).*;
+         result       := operands[1].value_pointer.(*SSAId).*;
+         storageClass := operands[2].value_pointer.(*SpvStorageClass).*;
 
-            print_to_builder(b, "\%% = OpLabel\n", result);
-         }
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) storageClass);
 
-         case .Return; {
-            assert(operands.count == 0);
-            print_to_builder(b, "OpReturn\n");
-         }
-
-         case .FunctionEnd; {
-            assert(operands.count == 0);
-            print_to_builder(b, "OpFunctionEnd\n");
-         }
-
-         case .CompositeConstruct; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpCompositeConstruct \%%", result, resultType);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               constituent := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", constituent);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .Store; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            pointer := operands[0].value_pointer.(*SSAId).*;
-            object  := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "OpStore \%% \%%", pointer, object);
-
-            for 2..operands.count - 1 {
-               assert(false, "not yet implemented! try the byte builder instead.");
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .SetMeshOutputsEXT; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            vertexCount    := operands[0].value_pointer.(*SSAId).*;
-            primitiveCount := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "OpSetMeshOutputsEXT \%% \%%\n", vertexCount, primitiveCount);
-         }
-
-         case .ReturnValue; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            value := operands[0].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "OpReturnValue \%%\n", value);
-         }
-
-         case .SampledImage; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
+         if (operands.count > 3) {
             assert(operands[3].type == cast(*Type_Info) SSAId);
 
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            image      := operands[2].value_pointer.(*SSAId).*;
-            sampler    := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpSampledImage \%% \%% \%%\n", result, resultType, image, sampler);
-         }
-
-         case .ImageSampleImplicitLod; {
-            assert(operands.count >= 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType   := operands[0].value_pointer.(*SSAId).*;
-            result       := operands[1].value_pointer.(*SSAId).*;
-            sampledImage := operands[2].value_pointer.(*SSAId).*;
-            coordinate   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpImageSampleImplicitLod \%% \%% \%%", result, resultType, sampledImage, coordinate);
+            dataType := operands[3].value_pointer.(*SSAId).*;
+            array_add(b, xx dataType);
 
             if (operands.count > 4) {
-               assert(false, "not yet implemented! maybe try byte builder instead.");
-               assert(operands[4].type == cast(*Type_Info) SpvImageOperandsMask);
+               assert(operands[4].type == cast(*Type_Info) SSAId);
 
-               for 5..operands.count - 1 {
-
-               }
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .SelectionMerge; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvSelectionControlMask);
-
-            mergeBlock       := operands[0].value_pointer.(*SSAId).*;
-            selectionControl := operands[1].value_pointer.(*SpvSelectionControlMask).*;
-
-            assert(selectionControl == SpvSelectionControlMask.MaskNone, "not yet implemented! maybe try byte builder.");
-            print_to_builder(b, "OpSelectionMerge \%% None\n", mergeBlock);
-         }
-
-         case .BranchConditional; {
-            assert(operands.count == 3 || operands.count == 5);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            condition  := operands[0].value_pointer.(*SSAId).*;
-            trueLabel  := operands[1].value_pointer.(*SSAId).*;
-            falseLabel := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "OpBranchConditional \%% \%% \%%", condition, trueLabel, falseLabel);
-
-            if (operands.count == 5) {
-               assert(operands[3].type == cast(*Type_Info) int);
-               assert(operands[4].type == cast(*Type_Info) int);
-
-               trueWeight  := operands[3].value_pointer.(*int).*;
-               falseWeight := operands[4].value_pointer.(*int).*;
-
-               print_to_builder(b, " % %", trueWeight, falseWeight);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .Branch; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            targetLabel := operands[0].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpLabel\n", targetLabel);
-         }
-
-         case .Bitcast; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpBitcast \%% \%%\n", result, resultType, operand);
-         }
-
-         case .ConvertUToF; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpConvertUToF \%% \%%\n", result, resultType, operand);
-         }
-
-         case .Load; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            pointer    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpLoad \%% \%%", result, resultType, pointer);
-
-            if (operands.count > 3) {
-               assert(operands[3].type == cast(*Type_Info) SpvMemoryAccessMask);
-
-               memoryOperand := operands[3].value_pointer.(*SpvMemoryAccessMask).*;
-
-               assert(memoryOperand == .AlignedMask, "not yet implemented! try byte builder instead.");
-               align := operands[4].value_pointer.(*int).*;
-
-               print_to_builder(b, " Aligned %", align);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .UntypedAccessChainKHR; {
-            assert(operands.count >= 5);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            baseType   := operands[2].value_pointer.(*SSAId).*;
-            base       := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpUntypedAccessChainKHR \%% \%% \%%", result, resultType, baseType, base);
-
-            for 4..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               index := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", index);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .AccessChain; {
-            assert(operands.count >= 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            base       := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpAccessChain \%% \%%", result, resultType, base);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               index := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", index);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .VectorShuffle; {
-            assert(operands.count >= 6);
-            for 0..3  assert(operands[it].type == cast(*Type_Info) SSAId);
-
-            print_to_builder(b, "\%% = OpVectorShuffle \%% \%% \%%", operands[1].value_pointer.(*SSAId).*, operands[0].value_pointer.(*SSAId).*, operands[2].value_pointer.(*SSAId).*, operands[3].value_pointer.(*SSAId).*);
-            for 4..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int);
-               print_to_builder(b, " %", operands[it].value_pointer.(*int).*);
-            }
-            print_to_builder(b, "\n");
-         }
-
-         case .CompositeExtract; {
-            assert(operands.count >= 4, "count: %, %", operands.count, operands);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            composite  := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpCompositeExtract \%% \%%", result, resultType, composite);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int);
-
-               index := operands[it].value_pointer.(*int).*;
-               print_to_builder(b, " %", index);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .FAdd; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpFAdd \%% \%% \%%\n", result, resultType, operand1, operand2);
-         }
-
-         case .FSub; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpFSub \%% \%% \%%\n", result, resultType, operand1, operand2);
-         }
-
-         case .IAdd; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpIAdd \%% \%% \%%\n", result, resultType, operand1, operand2);
-         }
-
-         case .ISub; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpISub \%% \%% \%%\n", result, resultType, operand1, operand2);
-         }
-
-         case .IMul; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpIMul \%% \%% \%%\n", result, resultType, operand1, operand2);
-         }
-
-         case .FDiv; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpFDiv \%% \%% \%%\n", result, resultType, operand1, operand2);
-         }
-
-         case .FMul; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpFMul \%% \%% \%%\n", result, resultType, operand1, operand2);
-         }
-
-         case .SLessThan; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpSLessThan \%% \%% \%%\n", result, resultType, operand1, operand2);
-         }
-
-         case .ULessThan; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpULessThan \%% \%% \%%\n", result, resultType, operand1, operand2);
-         }
-
-         case .FConvert; #through;
-         case .SConvert; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = Op% \%% \%%\n", result, op, resultType, operand);
-         }
-
-         case .UConvert; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpUConvert \%% \%%\n", result, resultType, operand);
-         }
-
-         case .DemoteToHelperInvocation; {
-            assert(operands.count == 0);
-            print_to_builder(b, "OpDemoteToHelperInvocation\n");
-         }
-
-         // result type, result, then ids and image operand masks
-         case .ImageGather; #through;
-         case .ImageSampleDrefImplicitLod; #through;
-         case .ImageSampleDrefExplicitLod; #through;
-         case .ImageFetch; #through;
-         case .ImageRead; #through;
-         case .ImageQuerySizeLod; #through;
-         case .ImageQueryLevels; #through;
-         case .ImageQuerySamples; #through;
-         case .ImageQuerySize; {
-            print_to_builder(b, "\%% = Op% \%%", operands[1].value_pointer.(*SSAId).*, op, operands[0].value_pointer.(*SSAId).*);
-            for 2..operands.count - 1 {
-               if (operands[it].type == cast(*Type_Info) SpvImageOperandsMask) print_to_builder(b, " %", cast(u32) operands[it].value_pointer.(*SpvImageOperandsMask).*);
-               else print_to_builder(b, " \%%", operands[it].value_pointer.(*SSAId).*);
-            }
-            print_to_builder(b, "\n");
-         }
-
-         case .ControlBarrier; {
-            assert(operands.count == 3);
-            for operands  assert(it.type == cast(*Type_Info) SSAId);
-            print_to_builder(b, "OpControlBarrier \%% \%% \%%\n", operands[0].value_pointer.(*SSAId).*, operands[1].value_pointer.(*SSAId).*, operands[2].value_pointer.(*SSAId).*);
-         }
-
-         // pointer, scope, semantics, value. no result
-         case .AtomicStore; {
-            assert(operands.count == 4);
-            for operands  assert(it.type == cast(*Type_Info) SSAId);
-            print_to_builder(b, "OpAtomicStore \%% \%% \%% \%%\n", operands[0].value_pointer.(*SSAId).*, operands[1].value_pointer.(*SSAId).*, operands[2].value_pointer.(*SSAId).*, operands[3].value_pointer.(*SSAId).*);
-         }
-
-         // result type, result, then the operands, all ids
-         case .AtomicIAdd; #through;
-         case .AtomicSMin; #through;
-         case .AtomicUMin; #through;
-         case .AtomicSMax; #through;
-         case .AtomicUMax; #through;
-         case .AtomicAnd; #through;
-         case .AtomicOr; #through;
-         case .AtomicXor; #through;
-         case .AtomicExchange; #through;
-         case .AtomicLoad; #through;
-         case .AtomicFAddEXT; #through;
-         case .AtomicFMinEXT; #through;
-         case .AtomicFMaxEXT; #through;
-         case .AtomicCompareExchange; {
-            assert(operands.count >= 3);
-            for operands  assert(it.type == cast(*Type_Info) SSAId);
-
-            print_to_builder(b, "\%% = Op% \%%", operands[1].value_pointer.(*SSAId).*, op, operands[0].value_pointer.(*SSAId).*);
-            for 2..operands.count - 1  print_to_builder(b, " \%%", operands[it].value_pointer.(*SSAId).*);
-            print_to_builder(b, "\n");
-         }
-
-         // selector, default, then pairs of (literal, label). a literal is u32 or u64 depending on the width of the selector.
-         case .Switch; {
-            assert(operands.count >= 2 && operands.count % 2 == 0);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            selector     := operands[0].value_pointer.(*SSAId).*;
-            defaultLabel := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "OpSwitch \%% \%%", selector, defaultLabel);
-
-            for i: 0..(operands.count - 2) / 2 - 1 {
-               literal := operands[2 + i * 2];
-               label   := operands[2 + i * 2 + 1];
-               assert(literal.type == cast(*Type_Info) u32 || literal.type == cast(*Type_Info) u64);
-               assert(label.type == cast(*Type_Info) SSAId);
-
-               print_to_builder(b, " % \%%", literal, label.value_pointer.(*SSAId).*);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .Select; {
-            assert(operands.count == 5);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-            assert(operands[4].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            condition  := operands[2].value_pointer.(*SSAId).*;
-            object1    := operands[3].value_pointer.(*SSAId).*;
-            object2    := operands[4].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpSelect \%% \%% \%% \%%\n", result, resultType, condition, object1, object2);
-         }
-
-         case .LoopMerge; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvLoopControlMask);
-
-            mergeBlock     := operands[0].value_pointer.(*SSAId).*;
-            continueTarget := operands[1].value_pointer.(*SSAId).*;
-            loopControl    := operands[2].value_pointer.(*SpvLoopControlMask).*;
-
-            assert(loopControl == .MaskNone, "try byte builder instead!");
-            print_to_builder(b, "OpLoopMerge \%% \%% None", mergeBlock, continueTarget);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int); // all parameters are u32
-
-               parameter := operands[it].value_pointer.(*int).*;
-               print_to_builder(b, " %", parameter);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .ConvertPtrToU; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            pointer    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpConvertPtrToU \%% \%%\n", result, resultType, pointer);
-         }
-
-         case .ConvertUToPtr; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            value      := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpConvertUToPtr \%% \%%\n", result, resultType, value);
-         }
-
-         case .MatrixTimesMatrix; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            left       := operands[2].value_pointer.(*SSAId).*;
-            right      := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpMatrixTimesMatrix \%% \%% \%%\n", result, resultType, left, right);
-         }
-
-         case .MatrixTimesVector; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            matrix     := operands[2].value_pointer.(*SSAId).*;
-            vector     := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpMatrixTimesVector \%% \%% \%%\n", result, resultType, matrix, vector);
-         }
-
-         case .Dot; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            vector1    := operands[2].value_pointer.(*SSAId).*;
-            vector2    := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpDot \%% \%% \%%\n", result, resultType, vector1, vector2);
-         }
-
-         case .FunctionCall; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            function   := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpFunctionCall \%% \%%", result, resultType, function);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               argument := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", argument);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .FunctionParameter; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpFunctionParameter \%% \%%\n", result, resultType);
-         }
-
-         case .FNegate; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpFNegate \%% \%%\n", result, resultType, operand);
-         }
-
-         case .SNegate; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpSNegate \%% \%%\n", result, resultType, operand);
-         }
-
-         case .CopyLogical; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = OpCopyLogical \%% \%%\n", result, resultType, operand);
-         }
-
-         case .ExtInst; {
-            assert(operands.count >= 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) GLSLstd450 || operands[3].type == cast(*Type_Info) u32); // GLSLstd450, or the number of the instruction of another set (DebugPrintf)
-
-            resultType  := operands[0].value_pointer.(*SSAId).*;
-            result      := operands[1].value_pointer.(*SSAId).*;
-            set         := operands[2].value_pointer.(*SSAId).*;
-            instruction := operands[3].value_pointer.(*u32).*;
-
-            print_to_builder(b, "\%% = OpExtInst \%% \%% %", result, resultType, set, instruction);
-
-            for 4..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               operand := operands[it].value_pointer.(*SSAId).*;
-               print_to_builder(b, " \%%", operand);
-            }
-
-            print_to_builder(b, "\n");
-         }
-
-         case .TraceRayKHR; {
-            assert(operands.count == 11);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-            assert(operands[4].type == cast(*Type_Info) SSAId);
-            assert(operands[5].type == cast(*Type_Info) SSAId);
-            assert(operands[6].type == cast(*Type_Info) SSAId);
-            assert(operands[7].type == cast(*Type_Info) SSAId);
-            assert(operands[8].type == cast(*Type_Info) SSAId);
-            assert(operands[9].type == cast(*Type_Info) SSAId);
-            assert(operands[10].type == cast(*Type_Info) SSAId);
-
-            tlas           := operands[0].value_pointer.(*SSAId).*;
-            rayFlags       := operands[1].value_pointer.(*SSAId).*;
-            cullMask       := operands[2].value_pointer.(*SSAId).*;
-            sbtOffset      := operands[3].value_pointer.(*SSAId).*;
-            sbtStride      := operands[4].value_pointer.(*SSAId).*;
-            missIndex      := operands[5].value_pointer.(*SSAId).*;
-            rayOrigin      := operands[6].value_pointer.(*SSAId).*;
-            rayTMin        := operands[7].value_pointer.(*SSAId).*;
-            rayDirection   := operands[8].value_pointer.(*SSAId).*;
-            rayTMax        := operands[9].value_pointer.(*SSAId).*;
-            payload        := operands[10].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "OpTraceRayKHR \%% \%% \%% \%% \%% \%% \%% \%% \%% \%% \%%\n", tlas, rayFlags, cullMask, sbtOffset, sbtStride, missIndex, rayOrigin, rayTMin, rayDirection, rayTMax, payload);
-         }
-
-         case .SDiv; #through;
-         case .UDiv; #through;
-         case .SRem; #through;
-         case .UMod; #through;
-         case .FRem; #through;
-         case .BitwiseAnd; #through;
-         case .BitwiseOr; #through;
-         case .BitwiseXor; #through;
-         case .ShiftLeftLogical; #through;
-         case .ShiftRightLogical; #through;
-         case .ShiftRightArithmetic; #through;
-         case .SGreaterThan; #through;
-         case .SLessThanEqual; #through;
-         case .SGreaterThanEqual; #through;
-         case .UGreaterThan; #through;
-         case .ULessThanEqual; #through;
-         case .UGreaterThanEqual; #through;
-         case .IEqual; #through;
-         case .INotEqual; #through;
-         case .FOrdLessThan; #through;
-         case .FOrdGreaterThan; #through;
-         case .FOrdLessThanEqual; #through;
-         case .FOrdGreaterThanEqual; #through;
-         case .FOrdEqual; #through;
-         case .FUnordNotEqual; #through;
-         case .LogicalEqual; #through;
-         case .LogicalNotEqual; #through;
-         case .LogicalAnd; #through;
-         case .VectorTimesScalar; #through;
-         case .LogicalOr; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = Op% \%% \%% \%%\n", result, op, resultType, operand1, operand2);
-         }
-
-         case .LogicalNot; #through;
-         case .Not; #through;
-         case .ConvertFToS; #through;
-         case .ConvertFToU; #through;
-         case .ConvertSToF; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            print_to_builder(b, "\%% = Op% \%% \%%\n", result, op, resultType, operand);
-         }
-
-         // the instructions whose operands are ids and one word literals (enums, u32), see OperandWord
-         case .BitCount; #through;
-         case .TypeRayQueryKHR; #through;
-         case .ConvertUToAccelerationStructureKHR; #through;
-         case .RayQueryInitializeKHR; #through;
-         case .RayQueryTerminateKHR; #through;
-         case .RayQueryGenerateIntersectionKHR; #through;
-         case .RayQueryConfirmIntersectionKHR; #through;
-         case .RayQueryProceedKHR; #through;
-         case .RayQueryGetIntersectionTypeKHR; #through;
-         case .RayQueryGetRayTMinKHR; #through;
-         case .RayQueryGetRayFlagsKHR; #through;
-         case .RayQueryGetIntersectionTKHR; #through;
-         case .RayQueryGetIntersectionInstanceCustomIndexKHR; #through;
-         case .RayQueryGetIntersectionInstanceIdKHR; #through;
-         case .RayQueryGetIntersectionGeometryIndexKHR; #through;
-         case .RayQueryGetIntersectionPrimitiveIndexKHR; #through;
-         case .RayQueryGetIntersectionBarycentricsKHR; #through;
-         case .RayQueryGetIntersectionFrontFaceKHR; #through;
-         case .RayQueryGetIntersectionObjectRayDirectionKHR; #through;
-         case .RayQueryGetIntersectionObjectRayOriginKHR; #through;
-         case .RayQueryGetWorldRayDirectionKHR; #through;
-         case .RayQueryGetWorldRayOriginKHR; #through;
-         case .RayQueryGetIntersectionObjectToWorldKHR; #through;
-         case .RayQueryGetIntersectionWorldToObjectKHR; #through;
-         case .RayQueryGetIntersectionTriangleVertexPositionsKHR; #through;
-         case .IgnoreIntersectionKHR; #through;
-         case .TerminateRayKHR; #through;
-         case .ReportIntersectionKHR; #through;
-         case .ExecuteCallableKHR; #through;
-         case .EmitMeshTasksEXT; #through;
-         case .TypeHitObjectEXT; #through;
-         case .HitObjectTraceRayEXT; #through;
-         case .HitObjectTraceReorderExecuteEXT; #through;
-         case .HitObjectRecordFromQueryEXT; #through;
-         case .HitObjectRecordMissEXT; #through;
-         case .HitObjectRecordEmptyEXT; #through;
-         case .HitObjectExecuteShaderEXT; #through;
-         case .HitObjectReorderExecuteShaderEXT; #through;
-         case .HitObjectGetAttributesEXT; #through;
-         case .HitObjectSetShaderBindingTableRecordIndexEXT; #through;
-         case .HitObjectIsEmptyEXT; #through;
-         case .HitObjectIsHitEXT; #through;
-         case .HitObjectIsMissEXT; #through;
-         case .HitObjectGetRayTMinEXT; #through;
-         case .HitObjectGetRayTMaxEXT; #through;
-         case .HitObjectGetRayFlagsEXT; #through;
-         case .HitObjectGetWorldRayOriginEXT; #through;
-         case .HitObjectGetWorldRayDirectionEXT; #through;
-         case .HitObjectGetObjectRayOriginEXT; #through;
-         case .HitObjectGetObjectRayDirectionEXT; #through;
-         case .HitObjectGetObjectToWorldEXT; #through;
-         case .HitObjectGetWorldToObjectEXT; #through;
-         case .HitObjectGetIntersectionTriangleVertexPositionsEXT; #through;
-         case .ReadClockKHR; #through;
-         case .HitObjectGetInstanceCustomIndexEXT; #through;
-         case .HitObjectGetInstanceIdEXT; #through;
-         case .HitObjectGetGeometryIndexEXT; #through;
-         case .HitObjectGetPrimitiveIndexEXT; #through;
-         case .HitObjectGetHitKindEXT; #through;
-         case .HitObjectGetShaderBindingTableRecordIndexEXT; #through;
-         case .HitObjectGetShaderRecordBufferHandleEXT; #through;
-         case .ReorderThreadWithHintEXT; #through;
-         case .ReorderThreadWithHitObjectEXT; #through;
-         case .GroupNonUniformElect; #through;
-         case .GroupNonUniformAll; #through;
-         case .GroupNonUniformAny; #through;
-         case .GroupNonUniformAllEqual; #through;
-         case .GroupNonUniformBroadcast; #through;
-         case .GroupNonUniformBroadcastFirst; #through;
-         case .GroupNonUniformBallot; #through;
-         case .GroupNonUniformInverseBallot; #through;
-         case .GroupNonUniformBallotBitExtract; #through;
-         case .GroupNonUniformBallotBitCount; #through;
-         case .GroupNonUniformBallotFindLSB; #through;
-         case .GroupNonUniformBallotFindMSB; #through;
-         case .GroupNonUniformIAdd; #through;
-         case .GroupNonUniformFAdd; #through;
-         case .GroupNonUniformIMul; #through;
-         case .GroupNonUniformFMul; #through;
-         case .GroupNonUniformSMin; #through;
-         case .GroupNonUniformUMin; #through;
-         case .GroupNonUniformFMin; #through;
-         case .GroupNonUniformSMax; #through;
-         case .GroupNonUniformUMax; #through;
-         case .GroupNonUniformFMax; #through;
-         case .GroupNonUniformBitwiseAnd; #through;
-         case .GroupNonUniformBitwiseOr; #through;
-         case .GroupNonUniformBitwiseXor; #through;
-         case .GroupNonUniformLogicalAnd; #through;
-         case .GroupNonUniformLogicalOr; #through;
-         case .GroupNonUniformLogicalXor; #through;
-         case .GroupNonUniformShuffle; #through;
-         case .GroupNonUniformShuffleXor; #through;
-         case .GroupNonUniformShuffleUp; #through;
-         case .GroupNonUniformShuffleDown; #through;
-         case .BitReverse; {
-            hasResult, hasResultType: bool;
-            SpvHasResultAndType(op, *hasResult, *hasResultType);
-
-            first := 0;
-            if (hasResultType) {
-               print_to_builder(b, "\%% = Op% \%%", operands[1].value_pointer.(*SSAId).*, op, operands[0].value_pointer.(*SSAId).*);
-               first = 2;
-            } else if (hasResult) {
-               print_to_builder(b, "\%% = Op%", operands[0].value_pointer.(*SSAId).*, op);
-               first = 1;
-            } else {
-               print_to_builder(b, "Op%", op);
-            }
-
-            for first..operands.count - 1 {
-               if (operands[it].type == cast(*Type_Info) SSAId) print_to_builder(b, " \%%", operands[it].value_pointer.(*SSAId).*);
-               else print_to_builder(b, " %", OperandWord(operands[it]));
-            }
-            print_to_builder(b, "\n");
-         }
-
-         case; assert(false, "not yet implemented! op: %", op);
-      }
-   } else #if SPIRV_BUILDER_TYPE == .Byte {
-      if op == {
-         case .Capability; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SpvCapability);
-
-            capability := operands[0].value_pointer.(*SpvCapability).*;
-            array_add(b, OpWordCount(op, operands.count), cast(u32) capability);
-         }
-
-         case .Extension; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) string);
-
-            extension := operands[0].value_pointer.(*string).*;
-
-            buffer := ToSpirvString(extension);
-            operandCount := buffer.count;
-
-            array_add(b, OpWordCount(op, operandCount));
-            array_add(b, .. buffer);
-         }
-
-         case .ExtInstImport; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) string);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-            import := operands[1].value_pointer.(*string).*;
-
-            buffer := ToSpirvString(import);
-
-            operandCount := operands.count - 1 + buffer.count; // -1 for double coounting the first word of "import"
-
-            array_add(b, OpWordCount(op, operandCount), cast(u32) result);
-            array_add(b, .. buffer);
-         }
-
-         case .String; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) string);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-            text := operands[1].value_pointer.(*string).*;
-            buffer := ToSpirvString(text);
-
-            array_add(b, OpWordCount(op, 1 + buffer.count), cast(u32) result);
-            array_add(b, .. buffer);
-         }
-
-         case .MemoryModel; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SpvAddressingModel);
-            assert(operands[1].type == cast(*Type_Info) SpvMemoryModel);
-
-            addressingModel := operands[0].value_pointer.(*SpvAddressingModel).*;
-            memoryModel     := operands[1].value_pointer.(*SpvMemoryModel).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) addressingModel, cast(u32) memoryModel);
-         }
-
-         case .EntryPoint; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SpvExecutionModel);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) string);
-
-            executionModel := operands[0].value_pointer.(*SpvExecutionModel).*;
-            entryPoint     := operands[1].value_pointer.(*SSAId).*;
-            name           := operands[2].value_pointer.(*string).*;
-
-            buffer := ToSpirvString(name);
-
-            operandCount := operands.count - 1 + buffer.count; // -1 for double coounting the first word of "name"
-
-            array_add(b, OpWordCount(op, operandCount), cast(u32) executionModel, cast(u32) entryPoint);
-            array_add(b, .. buffer);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               operand := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx operand);
-            }
-         }
-
-         case .ExecutionModeId; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvExecutionMode);
-
-            entryPoint    := operands[0].value_pointer.(*SSAId).*;
-            executionMode := operands[1].value_pointer.(*SpvExecutionMode).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) entryPoint, cast(u32) executionMode);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               operand := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx operand);
-            }
-         }
-
-         case .ExecutionMode; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvExecutionMode);
-
-            entryPoint    := operands[0].value_pointer.(*SSAId).*;
-            executionMode := operands[1].value_pointer.(*SpvExecutionMode).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) entryPoint, cast(u32) executionMode);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int);
-
-               operand := operands[it].value_pointer.(*int).*;
-               array_add(b, xx operand);
-            }
-         }
-
-         case .Decorate; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvDecoration);
-
-            target     := operands[0].value_pointer.(*SSAId).*;
-            decoration := operands[1].value_pointer.(*SpvDecoration).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) target, cast(u32) decoration);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int || operands[it].type == cast(*Type_Info) SpvBuiltIn);
-
-               if (operands[it].type == cast(*Type_Info) int) {
-                  operand := operands[it].value_pointer.(*int).*;
-                  array_add(b, xx operand);
-               } else if (operands[it].type == cast(*Type_Info) SpvBuiltIn) {
-                  operand := operands[it].value_pointer.(*SpvBuiltIn).*;
-                  array_add(b, xx operand);
-               }
-            }
-         }
-
-         case .MemberDecorate; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) int);
-            assert(operands[2].type == cast(*Type_Info) SpvDecoration);
-
-            structType := operands[0].value_pointer.(*SSAId).*;
-            member     := operands[1].value_pointer.(*int).*;
-            decoration := operands[2].value_pointer.(*SpvDecoration).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) structType, cast(u32) member, cast(u32) decoration);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SpvBuiltIn || operands[it].type == cast(*Type_Info) int);
-
-               if (operands[it].type == cast(*Type_Info) SpvBuiltIn) {
-                  builtin := operands[it].value_pointer.(*SpvBuiltIn).*;
-                  array_add(b, xx builtin);
-               } else if (operands[it].type == cast(*Type_Info) int) {
-                  operand := operands[it].value_pointer.(*int).*;
-                  array_add(b, xx operand);
-               }
-            }
-         }
-
-         case .DecorateId; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvDecoration);
-
-            target     := operands[0].value_pointer.(*SSAId).*;
-            decoration := operands[1].value_pointer.(*SpvDecoration).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) target, cast(u32) decoration);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               ssaId := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx ssaId);
-            }
-         }
-
-         case .Constant; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type.type == .INTEGER || operands[2].type.type == .FLOAT);
-            assert(operands[2].type.runtime_size == 4 || operands[2].type.runtime_size == 8, "not yet implemented! size: %", operands[2].type.runtime_size);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            value      := operands[2];
-
-            operandCount := operands.count + ifx value.type.runtime_size > 4 then 1 else 0;
-            array_add(b, OpWordCount(op, operandCount), cast(u32) resultType, cast(u32) result);
-
-            // for 16 or 8 bits i need to sign extend or just extend to 32 bits
-            if (value.type.runtime_size == 4) {
-               array_add(b, value.value_pointer.(*u32).*);
-            } else if (value.type.runtime_size == 8) {
-               array_add(b, xx (value.value_pointer.(*u64).* & 0xFFFFFFFF));
-               array_add(b, xx (value.value_pointer.(*u64).* >> 32));
-            } else {
-               assert(false);
-            }
-         }
-
-         case .TypeInt; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) int);
-            assert(operands[2].type == cast(*Type_Info) int);
-
-            result     := operands[0].value_pointer.(*SSAId).*;
-            width      := operands[1].value_pointer.(*int).*;
-            signedness := operands[2].value_pointer.(*int).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) width, cast(u32) signedness);
-         }
-
-         case .TypeFloat; {
-            assert(operands.count == 2 || operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) int);
-
-            result     := operands[0].value_pointer.(*SSAId).*;
-            width      := operands[1].value_pointer.(*int).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) width);
-
-            if (operands.count == 3) {
-               assert(operands[2].type == cast(*Type_Info) SpvFPEncoding);
-
-               encoding := operands[1].value_pointer.(*SpvFPEncoding).*;
-               array_add(b, xx encoding);
-            }
-         }
-
-         case .TypeVector; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) int);
-
-            result         := operands[0].value_pointer.(*SSAId).*;
-            componentType  := operands[1].value_pointer.(*SSAId).*;
-            componentCount := operands[2].value_pointer.(*int).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) componentType, cast(u32) componentCount);
-         }
-
-         case .TypeMatrix; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) int);
-
-            result      := operands[0].value_pointer.(*SSAId).*;
-            columnType  := operands[1].value_pointer.(*SSAId).*;
-            columnCount := operands[2].value_pointer.(*int).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) columnType, cast(u32) columnCount);
-         }
-
-         case .TypeBool; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result);
-         }
-
-         case .TypeStruct; {
-            // spirv specs: "It is valid for the structure to have no members"
-            assert(operands.count >= 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result);
-
-            for 1..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               memberType := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx memberType);
-            }
-         }
-
-         case .TypeSampledImage; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            result    := operands[0].value_pointer.(*SSAId).*;
-            imageType := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) imageType);
-         }
-
-         case .TypeSampler; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result);
-         }
-
-         case .TypeImage; {
-            assert(operands.count == 8 || operands.count == 9);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvDim);
-            assert(operands[3].type == cast(*Type_Info) int);
-            assert(operands[4].type == cast(*Type_Info) int);
-            assert(operands[5].type == cast(*Type_Info) int);
-            assert(operands[6].type == cast(*Type_Info) int);
-            assert(operands[7].type == cast(*Type_Info) SpvImageFormat);
-
-            result      := operands[0].value_pointer.(*SSAId).*;
-            sampledType := operands[1].value_pointer.(*SSAId).*;
-            dim         := operands[2].value_pointer.(*SpvDim).*;
-            depth       := operands[3].value_pointer.(*int).*;
-            arrayed     := operands[4].value_pointer.(*int).*;
-            ms          := operands[5].value_pointer.(*int).*;
-            sampled     := operands[6].value_pointer.(*int).*;
-            imageFormat := operands[7].value_pointer.(*SpvImageFormat).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) sampledType, cast(u32) dim, cast(u32) depth, cast(u32) arrayed, cast(u32) ms, cast(u32) sampled, cast(u32) imageFormat);
-
-            if (operands.count == 9) {
-               assert(operands[8].type == cast(*Type_Info) SpvAccessQualifier);
-
-               accessQualifier := operands[8].value_pointer.(*SpvAccessQualifier).*;
-               array_add(b, xx accessQualifier);
-            }
-         }
-
-         case .TypeRuntimeArray; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            result      := operands[0].value_pointer.(*SSAId).*;
-            elementType := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) elementType);
-         }
-
-         case .TypeUntypedPointerKHR; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvStorageClass);
-
-            result       := operands[0].value_pointer.(*SSAId).*;
-            storageClass := operands[1].value_pointer.(*SpvStorageClass).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) storageClass);
-         }
-
-         case .TypePointer; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvStorageClass);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            result       := operands[0].value_pointer.(*SSAId).*;
-            storageClass := operands[1].value_pointer.(*SpvStorageClass).*;
-            type         := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) storageClass, cast(u32) type);
-         }
-
-         case .TypeForwardPointer; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvStorageClass);
-
-            pointerType  := operands[0].value_pointer.(*SSAId).*;
-            storageClass := operands[1].value_pointer.(*SpvStorageClass).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) pointerType, cast(u32) storageClass);
-         }
-
-         case .TypeFunction; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            result     := operands[0].value_pointer.(*SSAId).*;
-            returnType := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) returnType);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               parameterType := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx parameterType);
-            }
-         }
-
-         case .TypeArray; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            result      := operands[0].value_pointer.(*SSAId).*;
-            elementType := operands[1].value_pointer.(*SSAId).*;
-            length      := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result, cast(u32) elementType, cast(u32) length);
-         }
-
-         case .TypeVoid; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result);
-         }
-
-         case .Variable; {
-            assert(operands.count == 3 || operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvStorageClass);
-
-            resultType   := operands[0].value_pointer.(*SSAId).*;
-            result       := operands[1].value_pointer.(*SSAId).*;
-            storageClass := operands[2].value_pointer.(*SpvStorageClass).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) storageClass);
-
-            if (operands.count == 4) {
-               assert(operands[3].type == cast(*Type_Info) SSAId);
-
-               initializer := operands[3].value_pointer.(*SSAId).*;
+               initializer := operands[4].value_pointer.(*SSAId).*;
                array_add(b, xx initializer);
             }
          }
+      }
 
-         case .UntypedVariableKHR; {
-            assert(operands.count >= 3 || operands.count <= 5);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvStorageClass);
+      case .ConstantComposite; {
+         assert(operands.count >= 3, "count: %", operands.count);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
 
-            resultType   := operands[0].value_pointer.(*SSAId).*;
-            result       := operands[1].value_pointer.(*SSAId).*;
-            storageClass := operands[2].value_pointer.(*SpvStorageClass).*;
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) storageClass);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
 
+         for 2..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            constituent := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx constituent);
+         }
+      }
+
+      case .ConstantTrue; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
+      }
+
+      case .ConstantFalse; #through;
+      case .ConstantNull; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
+      }
+
+      case .ConstantSizeOfEXT; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         type       := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) type);
+      }
+
+      case .Fwidth; #through;
+      case .IsNan; #through;
+      case .IsInf; #through;
+      case .Transpose; #through;
+      case .DPdy; #through;
+      case .DPdx; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         p          := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) p);
+      }
+
+      case .Function; {
+         assert(operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SpvFunctionControlMask);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+
+         resultType      := operands[0].value_pointer.(*SSAId).*;
+         result          := operands[1].value_pointer.(*SSAId).*;
+         functionControl := operands[2].value_pointer.(*SpvFunctionControlMask).*;
+         functionType    := operands[3].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) functionControl, cast(u32) functionType);
+      }
+
+      case .Label; {
+         assert(operands.count == 1);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+
+         result := operands[0].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result);
+      }
+
+      case .Return; {
+         assert(operands.count == 0);
+         array_add(b, OpWordCount(op, operands.count));
+      }
+
+      case .FunctionEnd; {
+         assert(operands.count == 0);
+         array_add(b, OpWordCount(op, operands.count));
+      }
+
+      case .CompositeConstruct; {
+         assert(operands.count >= 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
+
+         for 2..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            constituent := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx constituent);
+         }
+      }
+
+      case .Store; {
+         assert(operands.count >= 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+
+         pointer := operands[0].value_pointer.(*SSAId).*;
+         object  := operands[1].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) pointer, cast(u32) object);
+
+         if (operands.count > 2) {
+            assert(operands[2].type == cast(*Type_Info) SpvMemoryAccessMask);
+
+            mask := operands[2].value_pointer.(*SpvMemoryAccessMask).*;
+            array_add(b, xx mask);
+
+            // only Aligned has extra arguments and it should be u32
             if (operands.count > 3) {
-               assert(operands[3].type == cast(*Type_Info) SSAId);
+               assert(operands.count == 4); // no more operands
+               assert(mask & .AlignedMask != 0);
+               assert(operands[3].type == cast(*Type_Info) int);
 
-               dataType := operands[3].value_pointer.(*SSAId).*;
-               array_add(b, xx dataType);
-
-               if (operands.count > 4) {
-                  assert(operands[4].type == cast(*Type_Info) SSAId);
-
-                  initializer := operands[4].value_pointer.(*SSAId).*;
-                  array_add(b, xx initializer);
-               }
-            }
-         }
-
-         case .ConstantComposite; {
-            assert(operands.count >= 3, "count: %", operands.count);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               constituent := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx constituent);
-            }
-         }
-
-         case .ConstantTrue; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
-         }
-
-         case .ConstantFalse; #through;
-         case .ConstantNull; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
-         }
-
-         case .ConstantSizeOfEXT; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            type       := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) type);
-         }
-
-         case .Fwidth; #through;
-         case .IsNan; #through;
-         case .IsInf; #through;
-         case .Transpose; #through;
-         case .DPdy; #through;
-         case .DPdx; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            p          := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) p);
-         }
-
-         case .Function; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvFunctionControlMask);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType      := operands[0].value_pointer.(*SSAId).*;
-            result          := operands[1].value_pointer.(*SSAId).*;
-            functionControl := operands[2].value_pointer.(*SpvFunctionControlMask).*;
-            functionType    := operands[3].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) functionControl, cast(u32) functionType);
-         }
-
-         case .Label; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result);
-         }
-
-         case .Return; {
-            assert(operands.count == 0);
-            array_add(b, OpWordCount(op, operands.count));
-         }
-
-         case .FunctionEnd; {
-            assert(operands.count == 0);
-            array_add(b, OpWordCount(op, operands.count));
-         }
-
-         case .CompositeConstruct; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
-
-            for 2..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               constituent := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx constituent);
-            }
-         }
-
-         case .Store; {
-            assert(operands.count >= 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            pointer := operands[0].value_pointer.(*SSAId).*;
-            object  := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) pointer, cast(u32) object);
-
-            if (operands.count > 2) {
-               assert(operands[2].type == cast(*Type_Info) SpvMemoryAccessMask);
-
-               mask := operands[2].value_pointer.(*SpvMemoryAccessMask).*;
-               array_add(b, xx mask);
-
-               // only Aligned has extra arguments and it should be u32
-               if (operands.count > 3) {
-                  assert(operands.count == 4); // no more operands
-                  assert(mask & .AlignedMask != 0);
-                  assert(operands[3].type == cast(*Type_Info) int);
-
-                  operand := operands[3].value_pointer.(*int).*;
-                  array_add(b, xx operand);
-               }
-            }
-         }
-
-         case .SetMeshOutputsEXT; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            vertexCount    := operands[0].value_pointer.(*SSAId).*;
-            primitiveCount := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) vertexCount, cast(u32) primitiveCount);
-         }
-
-         case .ReturnValue; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            value := operands[0].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) value);
-         }
-
-         case .SampledImage; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            image      := operands[2].value_pointer.(*SSAId).*;
-            sampler    := operands[3].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) image, cast(u32) sampler);
-         }
-
-         case .ImageSampleImplicitLod; {
-            assert(operands.count >= 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType   := operands[0].value_pointer.(*SSAId).*;
-            result       := operands[1].value_pointer.(*SSAId).*;
-            sampledImage := operands[2].value_pointer.(*SSAId).*;
-            coordinate   := operands[3].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) sampledImage, cast(u32) coordinate);
-
-            if (operands.count > 4) {
-               assert(operands[4].type == cast(*Type_Info) SpvImageOperandsMask);
-
-               mask := operands[4].value_pointer.(*SpvImageOperandsMask).*;
-               array_add(b, xx mask);
-
-               // specs mandates that parameters to memory operands are all 32 bit whether it is float or integer
-               // it has to be 32 bit.
-               for 5..operands.count - 1 {
-                  // an id (Bias)
-                  if (operands[it].type == cast(*Type_Info) SSAId) {
-                     array_add(b, cast(u32) operands[it].value_pointer.(*SSAId).*);
-                     continue;
-                  }
-
-                  assert(operands[it].type.type == .INTEGER || operands[it].type.type == .FLOAT);
-
-                  assert(operands[it].type.runtime_size == 4 || operands[it].type.runtime_size == 8, "not yet implemented! you need to do signed/unsigned extend. and if you were to do that then also handle endianess so it also works with big endian.");
-
-                  // if your machine is big endian this wont work.
-                  operand := operands[it].value_pointer.(*u32).*;
-                  array_add(b, operand);
-               }
-            }
-         }
-
-         case .ImageSampleExplicitLod; {
-            assert(operands.count >= 6);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-            assert(operands[4].type == cast(*Type_Info) SpvImageOperandsMask);
-            assert(operands[5].type == cast(*Type_Info) SSAId);
-
-            resultType   := operands[0].value_pointer.(*SSAId).*;
-            result       := operands[1].value_pointer.(*SSAId).*;
-            sampledImage := operands[2].value_pointer.(*SSAId).*;
-            coordinate   := operands[3].value_pointer.(*SSAId).*;
-            mask         := operands[4].value_pointer.(*SpvImageOperandsMask).*;
-            imageOperand := operands[5].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) sampledImage, cast(u32) coordinate, cast(u32) mask, cast(u32) imageOperand);
-
-            for 6..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               operand := operands[it].value_pointer.(*SSAId).*;
+               operand := operands[3].value_pointer.(*int).*;
                array_add(b, xx operand);
             }
          }
+      }
 
-         case .SelectionMerge; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SpvSelectionControlMask);
+      case .SetMeshOutputsEXT; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
 
-            mergeBlock       := operands[0].value_pointer.(*SSAId).*;
-            selectionControl := operands[1].value_pointer.(*SpvSelectionControlMask).*;
+         vertexCount    := operands[0].value_pointer.(*SSAId).*;
+         primitiveCount := operands[1].value_pointer.(*SSAId).*;
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) mergeBlock, cast(u32) selectionControl);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) vertexCount, cast(u32) primitiveCount);
+      }
+
+      case .ReturnValue; {
+         assert(operands.count == 1);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+
+         value := operands[0].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) value);
+      }
+
+      case .SampledImage; {
+         assert(operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         image      := operands[2].value_pointer.(*SSAId).*;
+         sampler    := operands[3].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) image, cast(u32) sampler);
+      }
+
+      case .ImageSampleImplicitLod; {
+         assert(operands.count >= 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+
+         resultType   := operands[0].value_pointer.(*SSAId).*;
+         result       := operands[1].value_pointer.(*SSAId).*;
+         sampledImage := operands[2].value_pointer.(*SSAId).*;
+         coordinate   := operands[3].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) sampledImage, cast(u32) coordinate);
+
+         if (operands.count > 4) {
+            assert(operands[4].type == cast(*Type_Info) SpvImageOperandsMask);
+
+            mask := operands[4].value_pointer.(*SpvImageOperandsMask).*;
+            array_add(b, xx mask);
+
+            // specs mandates that parameters to memory operands are all 32 bit whether it is float or integer
+            // it has to be 32 bit.
+            for 5..operands.count - 1 {
+               // an id (Bias)
+               if (operands[it].type == cast(*Type_Info) SSAId) {
+                  array_add(b, cast(u32) operands[it].value_pointer.(*SSAId).*);
+                  continue;
+               }
+
+               assert(operands[it].type.type == .INTEGER || operands[it].type.type == .FLOAT);
+
+               assert(operands[it].type.runtime_size == 4 || operands[it].type.runtime_size == 8, "not yet implemented! you need to do signed/unsigned extend. and if you were to do that then also handle endianess so it also works with big endian.");
+
+               // if your machine is big endian this wont work.
+               operand := operands[it].value_pointer.(*u32).*;
+               array_add(b, operand);
+            }
          }
+      }
 
-         case .BranchConditional; {
-            assert(operands.count == 3 || operands.count == 5);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
+      case .ImageSampleExplicitLod; {
+         assert(operands.count >= 6);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+         assert(operands[4].type == cast(*Type_Info) SpvImageOperandsMask);
+         assert(operands[5].type == cast(*Type_Info) SSAId);
 
-            condition  := operands[0].value_pointer.(*SSAId).*;
-            trueLabel  := operands[1].value_pointer.(*SSAId).*;
-            falseLabel := operands[2].value_pointer.(*SSAId).*;
+         resultType   := operands[0].value_pointer.(*SSAId).*;
+         result       := operands[1].value_pointer.(*SSAId).*;
+         sampledImage := operands[2].value_pointer.(*SSAId).*;
+         coordinate   := operands[3].value_pointer.(*SSAId).*;
+         mask         := operands[4].value_pointer.(*SpvImageOperandsMask).*;
+         imageOperand := operands[5].value_pointer.(*SSAId).*;
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) condition, cast(u32) trueLabel, cast(u32) falseLabel);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) sampledImage, cast(u32) coordinate, cast(u32) mask, cast(u32) imageOperand);
 
-            if (operands.count == 5) {
-               assert(operands[3].type == cast(*Type_Info) int);
+         for 6..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            operand := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx operand);
+         }
+      }
+
+      case .SelectionMerge; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SpvSelectionControlMask);
+
+         mergeBlock       := operands[0].value_pointer.(*SSAId).*;
+         selectionControl := operands[1].value_pointer.(*SpvSelectionControlMask).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) mergeBlock, cast(u32) selectionControl);
+      }
+
+      case .BranchConditional; {
+         assert(operands.count == 3 || operands.count == 5);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         condition  := operands[0].value_pointer.(*SSAId).*;
+         trueLabel  := operands[1].value_pointer.(*SSAId).*;
+         falseLabel := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) condition, cast(u32) trueLabel, cast(u32) falseLabel);
+
+         if (operands.count == 5) {
+            assert(operands[3].type == cast(*Type_Info) int);
+            assert(operands[4].type == cast(*Type_Info) int);
+
+            trueWeight  := operands[3].value_pointer.(*int).*;
+            falseWeight := operands[4].value_pointer.(*int).*;
+
+            array_add(b, cast(u32) trueWeight, cast(u32) falseWeight);
+         }
+      }
+
+      case .Branch; {
+         assert(operands.count == 1);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+
+         targetLabel := operands[0].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) targetLabel);
+      }
+
+      case .Bitcast; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand    := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      }
+
+      case .ConvertUToF; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand    := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      }
+
+      case .Load; {
+         assert(operands.count >= 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         pointer    := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) pointer);
+
+         if (operands.count > 3) {
+            assert(operands[3].type == cast(*Type_Info) SpvMemoryAccessMask);
+
+            mask := operands[3].value_pointer.(*SpvMemoryAccessMask).*;
+            array_add(b, xx mask);
+
+            // only Aligned has extra arguments and it should be u32
+            if (operands.count > 4) {
+               assert(operands.count == 5); // no more operands
+               assert(mask & .AlignedMask != 0);
                assert(operands[4].type == cast(*Type_Info) int);
 
-               trueWeight  := operands[3].value_pointer.(*int).*;
-               falseWeight := operands[4].value_pointer.(*int).*;
-
-               array_add(b, cast(u32) trueWeight, cast(u32) falseWeight);
+               operand := operands[4].value_pointer.(*int).*;
+               array_add(b, xx operand);
             }
          }
+      }
 
-         case .Branch; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
+      case .UntypedAccessChainKHR; {
+         assert(operands.count >= 5);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
 
-            targetLabel := operands[0].value_pointer.(*SSAId).*;
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         baseType   := operands[2].value_pointer.(*SSAId).*;
+         base       := operands[3].value_pointer.(*SSAId).*;
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) targetLabel);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) baseType, cast(u32) base);
+
+         for 4..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            index := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx index);
          }
+      }
 
-         case .Bitcast; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
+      case .AccessChain; {
+         assert(operands.count >= 4, "count: %, %", operands.count, operands);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
 
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         base       := operands[2].value_pointer.(*SSAId).*;
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) base);
+
+         for 3..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            index := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx index);
          }
+      }
 
-         case .ConvertUToF; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      case .VectorShuffle; {
+         assert(operands.count >= 6);
+         array_add(b, OpWordCount(op, operands.count));
+         for 0..3 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+            array_add(b, cast(u32) operands[it].value_pointer.(*SSAId).*);
          }
-
-         case .Load; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            pointer    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) pointer);
-
-            if (operands.count > 3) {
-               assert(operands[3].type == cast(*Type_Info) SpvMemoryAccessMask);
-
-               mask := operands[3].value_pointer.(*SpvMemoryAccessMask).*;
-               array_add(b, xx mask);
-
-               // only Aligned has extra arguments and it should be u32
-               if (operands.count > 4) {
-                  assert(operands.count == 5); // no more operands
-                  assert(mask & .AlignedMask != 0);
-                  assert(operands[4].type == cast(*Type_Info) int);
-
-                  operand := operands[4].value_pointer.(*int).*;
-                  array_add(b, xx operand);
-               }
-            }
+         for 4..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) int);
+            array_add(b, xx operands[it].value_pointer.(*int).*);
          }
+      }
 
-         case .UntypedAccessChainKHR; {
-            assert(operands.count >= 5);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
+      case .CompositeExtract; {
+         assert(operands.count >= 4, "count: %, %", operands.count, operands);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
 
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            baseType   := operands[2].value_pointer.(*SSAId).*;
-            base       := operands[3].value_pointer.(*SSAId).*;
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         composite  := operands[2].value_pointer.(*SSAId).*;
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) baseType, cast(u32) base);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) composite);
 
-            for 4..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
+         for 3..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) int);
 
-               index := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx index);
-            }
+            index := operands[it].value_pointer.(*int).*;
+            array_add(b, xx index);
          }
+      }
 
-         case .AccessChain; {
-            assert(operands.count >= 4, "count: %, %", operands.count, operands);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
+      case .FDiv; #through;
+      case .FMul; #through;
+      case .FAdd; #through;
+      case .FSub; #through;
+      case .IAdd; #through;
+      case .ISub; #through;
+      case .IMul; {
+         assert(operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
 
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            base       := operands[2].value_pointer.(*SSAId).*;
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand1   := operands[2].value_pointer.(*SSAId).*;
+         operand2   := operands[3].value_pointer.(*SSAId).*;
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) base);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand1, cast(u32) operand2);
+      }
 
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
+      case .SLessThan; {
+         assert(operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
 
-               index := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx index);
-            }
-         }
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand1   := operands[2].value_pointer.(*SSAId).*;
+         operand2   := operands[3].value_pointer.(*SSAId).*;
 
-         case .VectorShuffle; {
-            assert(operands.count >= 6);
-            array_add(b, OpWordCount(op, operands.count));
-            for 0..3 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-               array_add(b, cast(u32) operands[it].value_pointer.(*SSAId).*);
-            }
-            for 4..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int);
-               array_add(b, xx operands[it].value_pointer.(*int).*);
-            }
-         }
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand1, cast(u32) operand2);
+      }
 
-         case .CompositeExtract; {
-            assert(operands.count >= 4, "count: %, %", operands.count, operands);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
+      case .ULessThan; {
+         assert(operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
 
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            composite  := operands[2].value_pointer.(*SSAId).*;
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand1   := operands[2].value_pointer.(*SSAId).*;
+         operand2   := operands[3].value_pointer.(*SSAId).*;
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) composite);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand1, cast(u32) operand2);
+      }
 
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int);
+      case .FConvert; #through;
+      case .SConvert; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
 
-               index := operands[it].value_pointer.(*int).*;
-               array_add(b, xx index);
-            }
-         }
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand    := operands[2].value_pointer.(*SSAId).*;
 
-         case .FDiv; #through;
-         case .FMul; #through;
-         case .FAdd; #through;
-         case .FSub; #through;
-         case .IAdd; #through;
-         case .ISub; #through;
-         case .IMul; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      }
 
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
+      case .UConvert; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand1, cast(u32) operand2);
-         }
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand    := operands[2].value_pointer.(*SSAId).*;
 
-         case .SLessThan; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      }
 
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
+      case .ConvertSToF; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
 
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand1, cast(u32) operand2);
-         }
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand    := operands[2].value_pointer.(*SSAId).*;
 
-         case .ULessThan; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      }
 
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand1, cast(u32) operand2);
-         }
-
-         case .FConvert; #through;
-         case .SConvert; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
-         }
-
-         case .UConvert; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
-         }
-
-         case .ConvertSToF; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
-         }
-
-         // ids, and the image operands mask before the image operands
-         case .ImageGather; #through;
-         case .ImageSampleDrefImplicitLod; #through;
-         case .ImageSampleDrefExplicitLod; #through;
-         case .ImageFetch; #through;
-         case .ImageRead; #through;
-         case .ImageQuerySizeLod; #through;
-         case .ImageQueryLevels; #through;
-         case .ImageQuerySamples; #through;
-         case .ImageQuerySize; {
-            array_add(b, OpWordCount(op, operands.count));
-            for operands {
-               if (it.type == cast(*Type_Info) SpvImageOperandsMask) {
-                  array_add(b, cast(u32) it.value_pointer.(*SpvImageOperandsMask).*);
-               } else {
-                  assert(it.type == cast(*Type_Info) SSAId);
-                  array_add(b, cast(u32) it.value_pointer.(*SSAId).*);
-               }
-            }
-         }
-
-         // all the operands are ids
-         case .DemoteToHelperInvocation; #through;
-         case .ControlBarrier; #through;
-         case .AtomicStore; #through;
-         case .AtomicIAdd; #through;
-         case .AtomicSMin; #through;
-         case .AtomicUMin; #through;
-         case .AtomicSMax; #through;
-         case .AtomicUMax; #through;
-         case .AtomicAnd; #through;
-         case .AtomicOr; #through;
-         case .AtomicXor; #through;
-         case .AtomicExchange; #through;
-         case .AtomicLoad; #through;
-         case .AtomicFAddEXT; #through;
-         case .AtomicFMinEXT; #through;
-         case .AtomicFMaxEXT; #through;
-         case .AtomicCompareExchange; {
-            array_add(b, OpWordCount(op, operands.count));
-            for operands {
+      // ids, and the image operands mask before the image operands
+      case .ImageGather; #through;
+      case .ImageSampleDrefImplicitLod; #through;
+      case .ImageSampleDrefExplicitLod; #through;
+      case .ImageFetch; #through;
+      case .ImageRead; #through;
+      case .ImageQuerySizeLod; #through;
+      case .ImageQueryLevels; #through;
+      case .ImageQuerySamples; #through;
+      case .ImageQuerySize; {
+         array_add(b, OpWordCount(op, operands.count));
+         for operands {
+            if (it.type == cast(*Type_Info) SpvImageOperandsMask) {
+               array_add(b, cast(u32) it.value_pointer.(*SpvImageOperandsMask).*);
+            } else {
                assert(it.type == cast(*Type_Info) SSAId);
                array_add(b, cast(u32) it.value_pointer.(*SSAId).*);
             }
          }
-
-         // selector, default, then pairs of (literal, label). a literal is u32 or u64 depending on the width of the selector.
-         case .Switch; {
-            assert(operands.count >= 2 && operands.count % 2 == 0);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            selector     := operands[0].value_pointer.(*SSAId).*;
-            defaultLabel := operands[1].value_pointer.(*SSAId).*;
-
-            wordCount := 2;
-            for i: 0..(operands.count - 2) / 2 - 1 {
-               literal := operands[2 + i * 2];
-               assert(literal.type == cast(*Type_Info) u32 || literal.type == cast(*Type_Info) u64);
-               wordCount += ifx literal.type == cast(*Type_Info) u64 then 3 else 2;
-            }
-
-            array_add(b, OpWordCount(op, wordCount), cast(u32) selector, cast(u32) defaultLabel);
-
-            for i: 0..(operands.count - 2) / 2 - 1 {
-               literal := operands[2 + i * 2];
-               label   := operands[2 + i * 2 + 1];
-               assert(label.type == cast(*Type_Info) SSAId);
-
-               if (literal.type == cast(*Type_Info) u64) {
-                  value := literal.value_pointer.(*u64).*;
-                  array_add(b, cast(u32) (value & 0xFFFFFFFF), cast(u32) (value >> 32));
-               } else {
-                  array_add(b, literal.value_pointer.(*u32).*);
-               }
-
-               array_add(b, cast(u32) label.value_pointer.(*SSAId).*);
-            }
-         }
-
-         case .Select; {
-            assert(operands.count == 5);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-            assert(operands[4].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            condition  := operands[2].value_pointer.(*SSAId).*;
-            object1    := operands[3].value_pointer.(*SSAId).*;
-            object2    := operands[4].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) condition, cast(u32) object1, cast(u32) object2);
-         }
-
-         case .LoopMerge; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SpvLoopControlMask);
-
-            mergeBlock     := operands[0].value_pointer.(*SSAId).*;
-            continueTarget := operands[1].value_pointer.(*SSAId).*;
-            loopControl    := operands[2].value_pointer.(*SpvLoopControlMask).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) mergeBlock, cast(u32) continueTarget, cast(u32) loopControl);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) int); // all parameters are u32
-
-               parameter := operands[it].value_pointer.(*int).*;
-               array_add(b, cast(u32) parameter);
-            }
-         }
-
-         case .ConvertPtrToU; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            pointer    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) pointer);
-         }
-
-         case .ConvertUToPtr; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            value      := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) value);
-         }
-
-         case .VectorTimesMatrix; #through;
-         case .MatrixTimesMatrix; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            left       := operands[2].value_pointer.(*SSAId).*;
-            right      := operands[3].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) left, cast(u32) right);
-         }
-
-         case .MatrixTimesVector; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            matrix     := operands[2].value_pointer.(*SSAId).*;
-            vector     := operands[3].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) matrix, cast(u32) vector);
-         }
-
-         case .Dot; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            vector1    := operands[2].value_pointer.(*SSAId).*;
-            vector2    := operands[3].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) vector1, cast(u32) vector2);
-         }
-
-         case .FunctionCall; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            function   := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) function);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               argument := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx argument);
-            }
-         }
-
-         case .FunctionParameter; {
-            assert(operands.count == 2);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
-         }
-
-         case .FNegate; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
-         }
-
-         case .SNegate; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
-         }
-
-         case .CopyLogical; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
-         }
-
-         case .ExtInst; {
-            assert(operands.count >= 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) GLSLstd450 || operands[3].type == cast(*Type_Info) u32); // GLSLstd450, or the number of the instruction of another set (DebugPrintf)
-
-            resultType  := operands[0].value_pointer.(*SSAId).*;
-            result      := operands[1].value_pointer.(*SSAId).*;
-            set         := operands[2].value_pointer.(*SSAId).*;
-            instruction := operands[3].value_pointer.(*u32).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) set, cast(u32) instruction);
-
-            for 4..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               operand := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx operand);
-            }
-         }
-
-         case .TraceRayKHR; {
-            assert(operands.count == 11);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-            assert(operands[4].type == cast(*Type_Info) SSAId);
-            assert(operands[5].type == cast(*Type_Info) SSAId);
-            assert(operands[6].type == cast(*Type_Info) SSAId);
-            assert(operands[7].type == cast(*Type_Info) SSAId);
-            assert(operands[8].type == cast(*Type_Info) SSAId);
-            assert(operands[9].type == cast(*Type_Info) SSAId);
-            assert(operands[10].type == cast(*Type_Info) SSAId);
-
-            tlas           := operands[0].value_pointer.(*SSAId).*;
-            rayFlags       := operands[1].value_pointer.(*SSAId).*;
-            cullMask       := operands[2].value_pointer.(*SSAId).*;
-            sbtOffset      := operands[3].value_pointer.(*SSAId).*;
-            sbtStride      := operands[4].value_pointer.(*SSAId).*;
-            missIndex      := operands[5].value_pointer.(*SSAId).*;
-            rayOrigin      := operands[6].value_pointer.(*SSAId).*;
-            rayTMin        := operands[7].value_pointer.(*SSAId).*;
-            rayDirection   := operands[8].value_pointer.(*SSAId).*;
-            rayTMax        := operands[9].value_pointer.(*SSAId).*;
-            payload        := operands[10].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) tlas, cast(u32) rayFlags, cast(u32) cullMask, cast(u32) sbtOffset, cast(u32) sbtStride, cast(u32) missIndex, cast(u32) rayOrigin, cast(u32) rayTMin, cast(u32) rayDirection, cast(u32) rayTMax, cast(u32) payload);
-         }
-
-         case .TypeAccelerationStructureKHR; {
-            assert(operands.count == 1);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-
-            result := operands[0].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) result);
-         }
-
-         case .ImageWrite; {
-            assert(operands.count >= 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            image       := operands[0].value_pointer.(*SSAId).*;
-            coordinate  := operands[1].value_pointer.(*SSAId).*;
-            texel       := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) image, cast(u32) coordinate, cast(u32) texel);
-
-            for 3..operands.count - 1 {
-               assert(operands[it].type == cast(*Type_Info) SSAId);
-
-               operand := operands[it].value_pointer.(*SSAId).*;
-               array_add(b, xx operand);
-            }
-         }
-
-         case .SDiv; #through;
-         case .UDiv; #through;
-         case .SRem; #through;
-         case .UMod; #through;
-         case .FRem; #through;
-         case .BitwiseAnd; #through;
-         case .BitwiseOr; #through;
-         case .BitwiseXor; #through;
-         case .ShiftLeftLogical; #through;
-         case .ShiftRightLogical; #through;
-         case .ShiftRightArithmetic; #through;
-         case .SGreaterThan; #through;
-         case .SLessThanEqual; #through;
-         case .SGreaterThanEqual; #through;
-         case .UGreaterThan; #through;
-         case .ULessThanEqual; #through;
-         case .UGreaterThanEqual; #through;
-         case .IEqual; #through;
-         case .INotEqual; #through;
-         case .FOrdLessThan; #through;
-         case .FOrdGreaterThan; #through;
-         case .FOrdLessThanEqual; #through;
-         case .FOrdGreaterThanEqual; #through;
-         case .FOrdEqual; #through;
-         case .FUnordNotEqual; #through;
-         case .LogicalEqual; #through;
-         case .LogicalNotEqual; #through;
-         case .LogicalAnd; #through;
-         case .VectorTimesScalar; #through;
-         case .LogicalOr; {
-            assert(operands.count == 4);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-            assert(operands[3].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand1   := operands[2].value_pointer.(*SSAId).*;
-            operand2   := operands[3].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand1, cast(u32) operand2);
-         }
-
-         case .LogicalNot; #through;
-         case .Not; #through;
-         case .ConvertFToS; #through;
-         case .ConvertFToU; {
-            assert(operands.count == 3);
-            assert(operands[0].type == cast(*Type_Info) SSAId);
-            assert(operands[1].type == cast(*Type_Info) SSAId);
-            assert(operands[2].type == cast(*Type_Info) SSAId);
-
-            resultType := operands[0].value_pointer.(*SSAId).*;
-            result     := operands[1].value_pointer.(*SSAId).*;
-            operand    := operands[2].value_pointer.(*SSAId).*;
-
-            array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
-         }
-
-         // the instructions whose operands are ids and one word literals (enums, u32), see OperandWord
-         case .BitCount; #through;
-         case .TypeRayQueryKHR; #through;
-         case .ConvertUToAccelerationStructureKHR; #through;
-         case .RayQueryInitializeKHR; #through;
-         case .RayQueryTerminateKHR; #through;
-         case .RayQueryGenerateIntersectionKHR; #through;
-         case .RayQueryConfirmIntersectionKHR; #through;
-         case .RayQueryProceedKHR; #through;
-         case .RayQueryGetIntersectionTypeKHR; #through;
-         case .RayQueryGetRayTMinKHR; #through;
-         case .RayQueryGetRayFlagsKHR; #through;
-         case .RayQueryGetIntersectionTKHR; #through;
-         case .RayQueryGetIntersectionInstanceCustomIndexKHR; #through;
-         case .RayQueryGetIntersectionInstanceIdKHR; #through;
-         case .RayQueryGetIntersectionGeometryIndexKHR; #through;
-         case .RayQueryGetIntersectionPrimitiveIndexKHR; #through;
-         case .RayQueryGetIntersectionBarycentricsKHR; #through;
-         case .RayQueryGetIntersectionFrontFaceKHR; #through;
-         case .RayQueryGetIntersectionObjectRayDirectionKHR; #through;
-         case .RayQueryGetIntersectionObjectRayOriginKHR; #through;
-         case .RayQueryGetWorldRayDirectionKHR; #through;
-         case .RayQueryGetWorldRayOriginKHR; #through;
-         case .RayQueryGetIntersectionObjectToWorldKHR; #through;
-         case .RayQueryGetIntersectionWorldToObjectKHR; #through;
-         case .RayQueryGetIntersectionTriangleVertexPositionsKHR; #through;
-         case .IgnoreIntersectionKHR; #through;
-         case .TerminateRayKHR; #through;
-         case .ReportIntersectionKHR; #through;
-         case .ExecuteCallableKHR; #through;
-         case .EmitMeshTasksEXT; #through;
-         case .TypeHitObjectEXT; #through;
-         case .HitObjectTraceRayEXT; #through;
-         case .HitObjectTraceReorderExecuteEXT; #through;
-         case .HitObjectRecordFromQueryEXT; #through;
-         case .HitObjectRecordMissEXT; #through;
-         case .HitObjectRecordEmptyEXT; #through;
-         case .HitObjectExecuteShaderEXT; #through;
-         case .HitObjectReorderExecuteShaderEXT; #through;
-         case .HitObjectGetAttributesEXT; #through;
-         case .HitObjectSetShaderBindingTableRecordIndexEXT; #through;
-         case .HitObjectIsEmptyEXT; #through;
-         case .HitObjectIsHitEXT; #through;
-         case .HitObjectIsMissEXT; #through;
-         case .HitObjectGetRayTMinEXT; #through;
-         case .HitObjectGetRayTMaxEXT; #through;
-         case .HitObjectGetRayFlagsEXT; #through;
-         case .HitObjectGetWorldRayOriginEXT; #through;
-         case .HitObjectGetWorldRayDirectionEXT; #through;
-         case .HitObjectGetObjectRayOriginEXT; #through;
-         case .HitObjectGetObjectRayDirectionEXT; #through;
-         case .HitObjectGetObjectToWorldEXT; #through;
-         case .HitObjectGetWorldToObjectEXT; #through;
-         case .HitObjectGetIntersectionTriangleVertexPositionsEXT; #through;
-         case .ReadClockKHR; #through;
-         case .HitObjectGetInstanceCustomIndexEXT; #through;
-         case .HitObjectGetInstanceIdEXT; #through;
-         case .HitObjectGetGeometryIndexEXT; #through;
-         case .HitObjectGetPrimitiveIndexEXT; #through;
-         case .HitObjectGetHitKindEXT; #through;
-         case .HitObjectGetShaderBindingTableRecordIndexEXT; #through;
-         case .HitObjectGetShaderRecordBufferHandleEXT; #through;
-         case .ReorderThreadWithHintEXT; #through;
-         case .ReorderThreadWithHitObjectEXT; #through;
-         case .GroupNonUniformElect; #through;
-         case .GroupNonUniformAll; #through;
-         case .GroupNonUniformAny; #through;
-         case .GroupNonUniformAllEqual; #through;
-         case .GroupNonUniformBroadcast; #through;
-         case .GroupNonUniformBroadcastFirst; #through;
-         case .GroupNonUniformBallot; #through;
-         case .GroupNonUniformInverseBallot; #through;
-         case .GroupNonUniformBallotBitExtract; #through;
-         case .GroupNonUniformBallotBitCount; #through;
-         case .GroupNonUniformBallotFindLSB; #through;
-         case .GroupNonUniformBallotFindMSB; #through;
-         case .GroupNonUniformIAdd; #through;
-         case .GroupNonUniformFAdd; #through;
-         case .GroupNonUniformIMul; #through;
-         case .GroupNonUniformFMul; #through;
-         case .GroupNonUniformSMin; #through;
-         case .GroupNonUniformUMin; #through;
-         case .GroupNonUniformFMin; #through;
-         case .GroupNonUniformSMax; #through;
-         case .GroupNonUniformUMax; #through;
-         case .GroupNonUniformFMax; #through;
-         case .GroupNonUniformBitwiseAnd; #through;
-         case .GroupNonUniformBitwiseOr; #through;
-         case .GroupNonUniformBitwiseXor; #through;
-         case .GroupNonUniformLogicalAnd; #through;
-         case .GroupNonUniformLogicalOr; #through;
-         case .GroupNonUniformLogicalXor; #through;
-         case .GroupNonUniformShuffle; #through;
-         case .GroupNonUniformShuffleXor; #through;
-         case .GroupNonUniformShuffleUp; #through;
-         case .GroupNonUniformShuffleDown; #through;
-         case .BitReverse; {
-            array_add(b, OpWordCount(op, operands.count));
-            for operands  array_add(b, OperandWord(it));
-         }
-
-         case; assert(false, "not yet implemented! op: %", op);
       }
-   } else {
-      #assert(false, "not implemented yet! type: %", SPIRV_BUILDER_TYPE);
+
+      // all the operands are ids
+      case .DemoteToHelperInvocation; #through;
+      case .ControlBarrier; #through;
+      case .AtomicStore; #through;
+      case .AtomicIAdd; #through;
+      case .AtomicSMin; #through;
+      case .AtomicUMin; #through;
+      case .AtomicSMax; #through;
+      case .AtomicUMax; #through;
+      case .AtomicAnd; #through;
+      case .AtomicOr; #through;
+      case .AtomicXor; #through;
+      case .AtomicExchange; #through;
+      case .AtomicLoad; #through;
+      case .AtomicFAddEXT; #through;
+      case .AtomicFMinEXT; #through;
+      case .AtomicFMaxEXT; #through;
+      case .AtomicCompareExchange; {
+         array_add(b, OpWordCount(op, operands.count));
+         for operands {
+            assert(it.type == cast(*Type_Info) SSAId);
+            array_add(b, cast(u32) it.value_pointer.(*SSAId).*);
+         }
+      }
+
+      // selector, default, then pairs of (literal, label). a literal is u32 or u64 depending on the width of the selector.
+      case .Switch; {
+         assert(operands.count >= 2 && operands.count % 2 == 0);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+
+         selector     := operands[0].value_pointer.(*SSAId).*;
+         defaultLabel := operands[1].value_pointer.(*SSAId).*;
+
+         wordCount := 2;
+         for i: 0..(operands.count - 2) / 2 - 1 {
+            literal := operands[2 + i * 2];
+            assert(literal.type == cast(*Type_Info) u32 || literal.type == cast(*Type_Info) u64);
+            wordCount += ifx literal.type == cast(*Type_Info) u64 then 3 else 2;
+         }
+
+         array_add(b, OpWordCount(op, wordCount), cast(u32) selector, cast(u32) defaultLabel);
+
+         for i: 0..(operands.count - 2) / 2 - 1 {
+            literal := operands[2 + i * 2];
+            label   := operands[2 + i * 2 + 1];
+            assert(label.type == cast(*Type_Info) SSAId);
+
+            if (literal.type == cast(*Type_Info) u64) {
+               value := literal.value_pointer.(*u64).*;
+               array_add(b, cast(u32) (value & 0xFFFFFFFF), cast(u32) (value >> 32));
+            } else {
+               array_add(b, literal.value_pointer.(*u32).*);
+            }
+
+            array_add(b, cast(u32) label.value_pointer.(*SSAId).*);
+         }
+      }
+
+      case .Select; {
+         assert(operands.count == 5);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+         assert(operands[4].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         condition  := operands[2].value_pointer.(*SSAId).*;
+         object1    := operands[3].value_pointer.(*SSAId).*;
+         object2    := operands[4].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) condition, cast(u32) object1, cast(u32) object2);
+      }
+
+      case .LoopMerge; {
+         assert(operands.count >= 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SpvLoopControlMask);
+
+         mergeBlock     := operands[0].value_pointer.(*SSAId).*;
+         continueTarget := operands[1].value_pointer.(*SSAId).*;
+         loopControl    := operands[2].value_pointer.(*SpvLoopControlMask).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) mergeBlock, cast(u32) continueTarget, cast(u32) loopControl);
+
+         for 3..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) int); // all parameters are u32
+
+            parameter := operands[it].value_pointer.(*int).*;
+            array_add(b, cast(u32) parameter);
+         }
+      }
+
+      case .ConvertPtrToU; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         pointer    := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) pointer);
+      }
+
+      case .ConvertUToPtr; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         value      := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) value);
+      }
+
+      case .VectorTimesMatrix; #through;
+      case .MatrixTimesMatrix; {
+         assert(operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         left       := operands[2].value_pointer.(*SSAId).*;
+         right      := operands[3].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) left, cast(u32) right);
+      }
+
+      case .MatrixTimesVector; {
+         assert(operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         matrix     := operands[2].value_pointer.(*SSAId).*;
+         vector     := operands[3].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) matrix, cast(u32) vector);
+      }
+
+      case .Dot; {
+         assert(operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         vector1    := operands[2].value_pointer.(*SSAId).*;
+         vector2    := operands[3].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) vector1, cast(u32) vector2);
+      }
+
+      case .FunctionCall; {
+         assert(operands.count >= 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         function   := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) function);
+
+         for 3..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            argument := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx argument);
+         }
+      }
+
+      case .FunctionParameter; {
+         assert(operands.count == 2);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result);
+      }
+
+      case .FNegate; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand    := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      }
+
+      case .SNegate; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand    := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      }
+
+      case .CopyLogical; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand    := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      }
+
+      case .ExtInst; {
+         assert(operands.count >= 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) GLSLstd450 || operands[3].type == cast(*Type_Info) u32); // GLSLstd450, or the number of the instruction of another set (DebugPrintf)
+
+         resultType  := operands[0].value_pointer.(*SSAId).*;
+         result      := operands[1].value_pointer.(*SSAId).*;
+         set         := operands[2].value_pointer.(*SSAId).*;
+         instruction := operands[3].value_pointer.(*u32).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) set, cast(u32) instruction);
+
+         for 4..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            operand := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx operand);
+         }
+      }
+
+      case .TraceRayKHR; {
+         assert(operands.count == 11);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+         assert(operands[4].type == cast(*Type_Info) SSAId);
+         assert(operands[5].type == cast(*Type_Info) SSAId);
+         assert(operands[6].type == cast(*Type_Info) SSAId);
+         assert(operands[7].type == cast(*Type_Info) SSAId);
+         assert(operands[8].type == cast(*Type_Info) SSAId);
+         assert(operands[9].type == cast(*Type_Info) SSAId);
+         assert(operands[10].type == cast(*Type_Info) SSAId);
+
+         tlas           := operands[0].value_pointer.(*SSAId).*;
+         rayFlags       := operands[1].value_pointer.(*SSAId).*;
+         cullMask       := operands[2].value_pointer.(*SSAId).*;
+         sbtOffset      := operands[3].value_pointer.(*SSAId).*;
+         sbtStride      := operands[4].value_pointer.(*SSAId).*;
+         missIndex      := operands[5].value_pointer.(*SSAId).*;
+         rayOrigin      := operands[6].value_pointer.(*SSAId).*;
+         rayTMin        := operands[7].value_pointer.(*SSAId).*;
+         rayDirection   := operands[8].value_pointer.(*SSAId).*;
+         rayTMax        := operands[9].value_pointer.(*SSAId).*;
+         payload        := operands[10].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) tlas, cast(u32) rayFlags, cast(u32) cullMask, cast(u32) sbtOffset, cast(u32) sbtStride, cast(u32) missIndex, cast(u32) rayOrigin, cast(u32) rayTMin, cast(u32) rayDirection, cast(u32) rayTMax, cast(u32) payload);
+      }
+
+      case .TypeAccelerationStructureKHR; {
+         assert(operands.count == 1);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+
+         result := operands[0].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) result);
+      }
+
+      case .ImageWrite; {
+         assert(operands.count >= 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         image       := operands[0].value_pointer.(*SSAId).*;
+         coordinate  := operands[1].value_pointer.(*SSAId).*;
+         texel       := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) image, cast(u32) coordinate, cast(u32) texel);
+
+         for 3..operands.count - 1 {
+            assert(operands[it].type == cast(*Type_Info) SSAId);
+
+            operand := operands[it].value_pointer.(*SSAId).*;
+            array_add(b, xx operand);
+         }
+      }
+
+      case .SDiv; #through;
+      case .UDiv; #through;
+      case .SRem; #through;
+      case .UMod; #through;
+      case .FRem; #through;
+      case .BitwiseAnd; #through;
+      case .BitwiseOr; #through;
+      case .BitwiseXor; #through;
+      case .ShiftLeftLogical; #through;
+      case .ShiftRightLogical; #through;
+      case .ShiftRightArithmetic; #through;
+      case .SGreaterThan; #through;
+      case .SLessThanEqual; #through;
+      case .SGreaterThanEqual; #through;
+      case .UGreaterThan; #through;
+      case .ULessThanEqual; #through;
+      case .UGreaterThanEqual; #through;
+      case .IEqual; #through;
+      case .INotEqual; #through;
+      case .FOrdLessThan; #through;
+      case .FOrdGreaterThan; #through;
+      case .FOrdLessThanEqual; #through;
+      case .FOrdGreaterThanEqual; #through;
+      case .FOrdEqual; #through;
+      case .FUnordNotEqual; #through;
+      case .LogicalEqual; #through;
+      case .LogicalNotEqual; #through;
+      case .LogicalAnd; #through;
+      case .VectorTimesScalar; #through;
+      case .LogicalOr; {
+         assert(operands.count == 4);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+         assert(operands[3].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand1   := operands[2].value_pointer.(*SSAId).*;
+         operand2   := operands[3].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand1, cast(u32) operand2);
+      }
+
+      case .LogicalNot; #through;
+      case .Not; #through;
+      case .ConvertFToS; #through;
+      case .ConvertFToU; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) SSAId);
+         assert(operands[2].type == cast(*Type_Info) SSAId);
+
+         resultType := operands[0].value_pointer.(*SSAId).*;
+         result     := operands[1].value_pointer.(*SSAId).*;
+         operand    := operands[2].value_pointer.(*SSAId).*;
+
+         array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) operand);
+      }
+
+      // the instructions whose operands are ids and one word literals (enums, u32), see OperandWord
+      case .BitCount; #through;
+      case .TypeRayQueryKHR; #through;
+      case .ConvertUToAccelerationStructureKHR; #through;
+      case .RayQueryInitializeKHR; #through;
+      case .RayQueryTerminateKHR; #through;
+      case .RayQueryGenerateIntersectionKHR; #through;
+      case .RayQueryConfirmIntersectionKHR; #through;
+      case .RayQueryProceedKHR; #through;
+      case .RayQueryGetIntersectionTypeKHR; #through;
+      case .RayQueryGetRayTMinKHR; #through;
+      case .RayQueryGetRayFlagsKHR; #through;
+      case .RayQueryGetIntersectionTKHR; #through;
+      case .RayQueryGetIntersectionInstanceCustomIndexKHR; #through;
+      case .RayQueryGetIntersectionInstanceIdKHR; #through;
+      case .RayQueryGetIntersectionGeometryIndexKHR; #through;
+      case .RayQueryGetIntersectionPrimitiveIndexKHR; #through;
+      case .RayQueryGetIntersectionBarycentricsKHR; #through;
+      case .RayQueryGetIntersectionFrontFaceKHR; #through;
+      case .RayQueryGetIntersectionObjectRayDirectionKHR; #through;
+      case .RayQueryGetIntersectionObjectRayOriginKHR; #through;
+      case .RayQueryGetWorldRayDirectionKHR; #through;
+      case .RayQueryGetWorldRayOriginKHR; #through;
+      case .RayQueryGetIntersectionObjectToWorldKHR; #through;
+      case .RayQueryGetIntersectionWorldToObjectKHR; #through;
+      case .RayQueryGetIntersectionTriangleVertexPositionsKHR; #through;
+      case .IgnoreIntersectionKHR; #through;
+      case .TerminateRayKHR; #through;
+      case .ReportIntersectionKHR; #through;
+      case .ExecuteCallableKHR; #through;
+      case .EmitMeshTasksEXT; #through;
+      case .TypeHitObjectEXT; #through;
+      case .HitObjectTraceRayEXT; #through;
+      case .HitObjectTraceReorderExecuteEXT; #through;
+      case .HitObjectRecordFromQueryEXT; #through;
+      case .HitObjectRecordMissEXT; #through;
+      case .HitObjectRecordEmptyEXT; #through;
+      case .HitObjectExecuteShaderEXT; #through;
+      case .HitObjectReorderExecuteShaderEXT; #through;
+      case .HitObjectGetAttributesEXT; #through;
+      case .HitObjectSetShaderBindingTableRecordIndexEXT; #through;
+      case .HitObjectIsEmptyEXT; #through;
+      case .HitObjectIsHitEXT; #through;
+      case .HitObjectIsMissEXT; #through;
+      case .HitObjectGetRayTMinEXT; #through;
+      case .HitObjectGetRayTMaxEXT; #through;
+      case .HitObjectGetRayFlagsEXT; #through;
+      case .HitObjectGetWorldRayOriginEXT; #through;
+      case .HitObjectGetWorldRayDirectionEXT; #through;
+      case .HitObjectGetObjectRayOriginEXT; #through;
+      case .HitObjectGetObjectRayDirectionEXT; #through;
+      case .HitObjectGetObjectToWorldEXT; #through;
+      case .HitObjectGetWorldToObjectEXT; #through;
+      case .HitObjectGetIntersectionTriangleVertexPositionsEXT; #through;
+      case .ReadClockKHR; #through;
+      case .HitObjectGetInstanceCustomIndexEXT; #through;
+      case .HitObjectGetInstanceIdEXT; #through;
+      case .HitObjectGetGeometryIndexEXT; #through;
+      case .HitObjectGetPrimitiveIndexEXT; #through;
+      case .HitObjectGetHitKindEXT; #through;
+      case .HitObjectGetShaderBindingTableRecordIndexEXT; #through;
+      case .HitObjectGetShaderRecordBufferHandleEXT; #through;
+      case .ReorderThreadWithHintEXT; #through;
+      case .ReorderThreadWithHitObjectEXT; #through;
+      case .GroupNonUniformElect; #through;
+      case .GroupNonUniformAll; #through;
+      case .GroupNonUniformAny; #through;
+      case .GroupNonUniformAllEqual; #through;
+      case .GroupNonUniformBroadcast; #through;
+      case .GroupNonUniformBroadcastFirst; #through;
+      case .GroupNonUniformBallot; #through;
+      case .GroupNonUniformInverseBallot; #through;
+      case .GroupNonUniformBallotBitExtract; #through;
+      case .GroupNonUniformBallotBitCount; #through;
+      case .GroupNonUniformBallotFindLSB; #through;
+      case .GroupNonUniformBallotFindMSB; #through;
+      case .GroupNonUniformIAdd; #through;
+      case .GroupNonUniformFAdd; #through;
+      case .GroupNonUniformIMul; #through;
+      case .GroupNonUniformFMul; #through;
+      case .GroupNonUniformSMin; #through;
+      case .GroupNonUniformUMin; #through;
+      case .GroupNonUniformFMin; #through;
+      case .GroupNonUniformSMax; #through;
+      case .GroupNonUniformUMax; #through;
+      case .GroupNonUniformFMax; #through;
+      case .GroupNonUniformBitwiseAnd; #through;
+      case .GroupNonUniformBitwiseOr; #through;
+      case .GroupNonUniformBitwiseXor; #through;
+      case .GroupNonUniformLogicalAnd; #through;
+      case .GroupNonUniformLogicalOr; #through;
+      case .GroupNonUniformLogicalXor; #through;
+      case .GroupNonUniformShuffle; #through;
+      case .GroupNonUniformShuffleXor; #through;
+      case .GroupNonUniformShuffleUp; #through;
+      case .GroupNonUniformShuffleDown; #through;
+      case .BitReverse; {
+         array_add(b, OpWordCount(op, operands.count));
+         for operands  array_add(b, OperandWord(it));
+      }
+
+      case; assert(false, "not yet implemented! op: %", op);
    }
 }
 
@@ -6209,18 +4542,6 @@ ToSpirvString :: (s: string) -> [] u32 #expand {
    buffer := NewArray((s.count + 1 + 3) / 4, u32); // + 1 for the null terminator
    memcpy(buffer.data, s.data, s.count);
    return buffer;
-}
-
-SpvFunctionControlMaskToString :: (value: SpvFunctionControlMask) -> string {
-   if value == {
-      case .MaskNone;            return "None";
-      case .InlineMask;          return "Inline";
-      case .DontInlineMask;      return "DontInline";
-      case .PureMask;            return "Pure";
-      case .ConstMask;           return "Const";
-      case .OptNoneEXTMask;      return "OptNoneEXT";
-      case; assert(false, "not implemented"); return "";
-   }
 }
 
 // an operand that is one word: an id, a u32 literal or an enum of spirv (a group operation, a mask...)
@@ -6754,10 +5075,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
                array_add(*operands, ac(GetSSAId(data, memberTypeIdentifier)));
             }
 
-            #if SPIRV_BUILDER_TYPE == .String {
-               print_to_builder(b, "; %\n", tis.name);
-            }
-
             WriteSingleInstruction(
                b,
                .TypeStruct,
@@ -6875,10 +5192,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             WriteTypeOrVariableOrConstant(data, b, typeIdentifier);
             WriteTypeOrVariableOrConstant(data, b, pointerIdentifier);
 
-            #if SPIRV_BUILDER_TYPE == .String {
-               print_to_builder(b, "; %\n", name);
-            }
-
             WriteSingleInstruction(
                b,
                .Variable,
@@ -6892,10 +5205,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             typeIdentifier := GetVariableTypeIdentifier(data, identifier);
             pointerIdentifier := GetPointerTypeIdentifier(typeIdentifier, storageClass);
             WriteTypeOrVariableOrConstant(data, b, pointerIdentifier);
-
-            #if SPIRV_BUILDER_TYPE == .String {
-               print_to_builder(b, "; %\n", name);
-            }
 
             WriteSingleInstruction(
                b,
@@ -6928,10 +5237,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             returnTypeIdentifier := GetPointerTypeIdentifier(identifier.variable.declaration.type, storageClass);
             WriteTypeOrVariableOrConstant(data, b, returnTypeIdentifier);
 
-            #if SPIRV_BUILDER_TYPE == .String {
-               print_to_builder(b, "; payload [%]\n", it_index);
-            }
-
             WriteSingleInstruction(
                b,
                .Variable,
@@ -6947,10 +5252,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             pointerTypeIdentifier: Identifier = .{ type = ._Type, _type = pointerType };
             WriteTypeOrVariableOrConstant(data, b, pointerTypeIdentifier);
 
-            #if SPIRV_BUILDER_TYPE == .String {
-               print_to_builder(b, "; push data variable\n");
-            }
-
             WriteSingleInstruction(
                b,
                .Variable,
@@ -6965,10 +5266,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
 
             pointerTypeIdentifier: Identifier = .{ type = ._Type, _type = pointerType };
             WriteTypeOrVariableOrConstant(data, b, pointerTypeIdentifier);
-
-            #if SPIRV_BUILDER_TYPE == .String {
-               print_to_builder(b, "; push data variable\n");
-            }
 
             WriteSingleInstruction(
                b,
@@ -7006,10 +5303,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
             typeIdentifier: Identifier = .{ type = ._Type, _type = pointerType };
             WriteTypeOrVariableOrConstant(data, b, typeIdentifier);
 
-            #if SPIRV_BUILDER_TYPE == .String {
-               print_to_builder(b, "; % variable\n", BUILTIN_VARIABLES[GetBuiltinVariableIndex(identifier)].name);
-            }
-
             WriteSingleInstruction(
                b,
                .Variable,
@@ -7023,10 +5316,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
                   storageClass := SpvStorageClass.Output;
                   returnTypeIdentifier := GetPointerTypeIdentifier(it.variable.declaration.type, storageClass);
                   WriteTypeOrVariableOrConstant(data, b, returnTypeIdentifier);
-
-                  #if SPIRV_BUILDER_TYPE == .String {
-                     print_to_builder(b, "; fragment output [%]\n", it_index);
-                  }
 
                   WriteSingleInstruction(
                      b,
@@ -7066,10 +5355,6 @@ WriteTypeOrVariableOrConstant :: (data: *CompilationData, b: *BuilderType, ident
                   storageClass := SpvStorageClass.RayPayloadKHR;
                   returnTypeIdentifier := GetPointerTypeIdentifier(it.variable.declaration.type, storageClass);
                   WriteTypeOrVariableOrConstant(data, b, returnTypeIdentifier);
-
-                  #if SPIRV_BUILDER_TYPE == .String {
-                     print_to_builder(b, "; payload [%]\n", it_index);
-                  }
 
                   WriteSingleInstruction(
                      b,
@@ -7433,10 +5718,6 @@ GenerateFunctions :: (data: *CompilationData, body: *Code_Procedure_Body, b: *Bu
       header := body.header;
       block := body.block;
 
-      #if SPIRV_BUILDER_TYPE == .String {
-         print_to_builder(b, "; main function\n");
-      }
-
       WriteSingleInstruction(
          b,
          .Function,
@@ -7494,10 +5775,6 @@ GenerateFunctions :: (data: *CompilationData, body: *Code_Procedure_Body, b: *Bu
       returnTypeIdentifier := GetReturnTypeIdentifier(xx header.type);
       functionSpirvType := GetFunctionSpirvType(data, header);
       functionTypeIdentifier: Identifier = .{ type = ._Type, _type = functionSpirvType };
-
-      #if SPIRV_BUILDER_TYPE == .String {
-         print_to_builder(b, "\n; %\n", header.name);
-      }
 
       WriteSingleInstruction(
          b,
@@ -10078,10 +8355,6 @@ DeclareVariable :: (data: *CompilationData, cd: *Code_Declaration, general: *Bui
       array_add(*operands, GetSSAId(data, pointerTypeIdentifier));
       array_add(*operands, variableSSAId);
       array_add(*operands, storageClass);
-
-      #if SPIRV_BUILDER_TYPE == .String {
-         print_to_builder(general, "; %\n", GetVariableName(variableIdentifier));
-      }
 
       WriteSingleInstruction(
          general,

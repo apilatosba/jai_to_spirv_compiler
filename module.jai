@@ -13,12 +13,7 @@
 //    the compiler (compiler.jai): turns the shaders into spirv. the metaprogram imports it with #import "ApilaSpirv"(METAPROGRAM = true), it gets the language too.
 //
 
-#module_parameters (METAPROGRAM := false, SPIRV_BUILDER_TYPE := SpirvBuilderType.Byte, DESCRIPTOR_STRIDE_MODE := DescriptorStrideMode.DescriptorSize) () {
-   SpirvBuilderType :: enum {
-      Byte;
-      String;
-   }
-
+#module_parameters (METAPROGRAM := false, DESCRIPTOR_STRIDE_MODE := DescriptorStrideMode.DescriptorSize) () {
    // what the index of images[index] and samplers[index] counts
    DescriptorStrideMode :: enum {
       Byte;             // bytes, the index is the byte offset of the descriptor in the heap
