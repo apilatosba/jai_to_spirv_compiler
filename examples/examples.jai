@@ -214,25 +214,22 @@ DirectionToEquirectangularUv :: (v_: f32x3) -> f32x2 {
    uv := f32x2.{atan2(v.z, v.x), asin(v.y)};
    uv *= invAtan;
 
-   // :broadcast
-   uv += f32x2.{0.5, 0.5};
+   uv += 0.5;
    return uv;
 }
 
 // https://learnopengl.com/code_viewer_gh.php?code=src/6.pbr/2.2.2.ibl_specular_textured/2.2.2.pbr.fs
 FresnelSchlickRoughness :: (cosTheta: f32, F0: f32x3, roughness: f32) -> f32x3 {
    using spirvIntrinsics;
-   // :broadcast
    t := pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-   return F0 + (max(f32x3.{1.0 - roughness, 1.0 - roughness, 1.0 - roughness}, F0) - F0) * f32x3.{t, t, t};
+   return F0 + (max(f32x3.{1.0 - roughness, 1.0 - roughness, 1.0 - roughness}, F0) - F0) * t;
 }
 
 // https://learnopengl.com/PBR/Lighting
 FresnelSchlick :: (cosTheta: f32, F0: f32x3) -> f32x3 {
    using spirvIntrinsics;
-   // :broadcast
    t := pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
-   return F0 + (f32x3.{1, 1, 1} - F0) * f32x3.{t, t, t};
+   return F0 + (1.0 - F0) * t;
 }
 
 // https://learnopengl.com/PBR/Lighting
