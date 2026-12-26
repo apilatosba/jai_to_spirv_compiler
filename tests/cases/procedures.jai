@@ -21,9 +21,7 @@ PMO :: (x: $T) -> T #modify { T = s32; return true; } { return x * 2; }
 PMU :: () -> s32 { return 4; }
 PDF :: (x: s32, y := size_of(TestPair), loc := #caller_location) -> s64 { return x + y; }
 PRV :: (x: s32) -> r: s32 { defer x_ := x; return x * 3; }
-PCL :: (x: s32) #expand { `Out(`data, x); for 0..1 { if it == 1 break; `Out(`data, it); } }
-PIT :: struct { n: s32; }
-for_expansion :: (p: PIT, body: Code, flags: For_Flags) #expand { for i: 0..p.n - 1 { `it := i * 2; `it_index := i; #insert body; } }
+PCL :: (x: s32, caller := #scope_caller) #expand { caller.Out(caller.data, x); for 0..1 { if it == 1 break; caller.Out(caller.data, it); } }
 PTE :: struct { kind: s32; union { a: s32; b: f32; } }
 PNEST :: struct { using p: TestPair; q: struct { z: s32 = 4; }; arr: [2] struct { w: s32 = 6; }; }
 

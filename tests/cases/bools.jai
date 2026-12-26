@@ -8,7 +8,7 @@ BN :: struct { i: BS; f: bool = true; }
 NBS :: (x: s32) -> bool, s32, bool { return x > 2, x, x < 5; }
 NBP :: (b: *bool) { b.* = !b.*; }
 NBT :: (b: bool, v: bool3) -> bool { return b && v.y; }
-MB :: (b: *bool, x: bool) #expand { b.* = b.* ^ x; `Out(`data, xx b.*); }
+MB :: (b: *bool, x: bool, caller := #scope_caller) #expand { b.* = b.* ^ x; caller.Out(caller.data, xx b.*); }
 
 #scope_export
 

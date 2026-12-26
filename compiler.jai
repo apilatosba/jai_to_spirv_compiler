@@ -1897,9 +1897,12 @@ CompilationData :: struct {
                                                             //    - apila, 09/05/26
    glslStd450:                               SSAId;
    macroExpansionCalls:                      [..] *Code_Procedure_Call;
+   macroCallDepths:                          [..] int; // for each of macroExpansionCalls, where the call was written (see codeDepths)
    macroReturns:                             [..] MacroReturnData; // for macros that return from somewhere other than their last statement. see the macro case of .PROCEDURE_CALL
    returnDepths:                             [..] int; // what a return in the code being generated returns from, see GetReturnDepth
-   forExpansionCalls:                        [..] *Code_Procedure_Call; // the calls of for_expansion we are in, see GetInsertReturnDepth
+   codeDepths:                               [..] int; // the macro expansion the code being generated was written in, see GetInsertOriginDepth
+   forExpansions:                            [..] ForExpansion; // the for loops with a for_expansion we are in, the innermost last
+   inserts:                                  [..] InsertData;   // the #inserts we are in, the innermost last. see FindLoopControlTarget
    aliasedPointerDeclarations:               [..] SSAId; // the variables and parameters that hold buffer pointers, see NoteBufferPointerDeclaration
    aliasedDeclarations:                      [..] SSAId; // the parameters that are buffer pointers
    rayPayloadVariableIdentifiers:            [..] Identifier;
@@ -1933,6 +1936,19 @@ LoopData :: struct {
    iteratorDeclaration:    *Code_Declaration; // break it; and continue it; refer to a for loop by its iterator, break x; to a while x := ... by its variable
    isMacro:                bool;  // the loop a macro with an early return is put in. it is not a loop for break and continue
    crossingExitCodes:      [..] s32; // the exits from inside this loop to a loop outside of it, see GenerateLoopExit
+   codeDepth:              int;   // where the loop was written, see CompilationData.codeDepths
+}
+
+ForExpansion :: struct {
+   loop:                   *Code_For;
+   codeDepth:              int;   // where the loop was written, see CompilationData.codeDepths
+}
+
+InsertData :: struct {
+   directive:              *Code_Directive_Insert;
+   loopCount:              int;   // count of CompilationData.loopStack at the #insert, the loops above it are in the inserted code
+   codeDepth:              int;   // where the #insert was written, see CompilationData.codeDepths
+   forExpansion:           ForExpansion; // the for loop whose body this inserts. the loop is null if it isnt the body of a for loop
 }
 
 // local size is provided via notes like so: @x_y_z
@@ -6240,20 +6256,21 @@ GenerateDirectiveInsert :: (data: *CompilationData, node: *Code_Node, general: *
    cdi := cast(*Code_Directive_Insert) node;
    assert(cdi.expansion != null, "the compiler didnt give the expansion of #insert. loc: %", GetLocationString(node));
 
-   // the break and continue in the inserted code are generated as they are, as a break or continue of the loop they are in.
-   // a replacement that is something else is not supported. (the expansion has the break, not the replacement)
-   IsPlainLoopControl :: (replacement: *Code_Node, controlType: type_of(Code_Loop_Control.control_type)) -> bool {
-      if (replacement == null) return true;
-      if (replacement.kind != .LOOP_CONTROL) return false;
-      clc := cast(*Code_Loop_Control) replacement;
-      return clc.control_type == controlType && clc.target_ident == null;
-   }
-   assert(IsPlainLoopControl(cdi.break_replacement, .BREAK) && IsPlainLoopControl(cdi.continue_replacement, .CONTINUE) && cdi.remove_replacement == null,
-          "#insert with break, continue or remove replaced by something other than break or continue is not supported. loc: %", GetLocationString(node));
-
    // a return in the inserted code returns from where the code was written (see GetInsertReturnDepth)
-   array_add(*data.returnDepths, GetInsertReturnDepth(data, cdi.expression));
+   array_add(*data.returnDepths, GetInsertReturnDepth(data, cdi));
    defer data.returnDepths.count -= 1;
+
+   // break, continue and remove in the inserted code can be replaced (see FindLoopControlTarget)
+   originDepth := GetInsertOriginDepth(data, cdi.expression);
+   insert: InsertData = .{ directive = cdi, loopCount = data.loopStack.count, codeDepth = GetCodeDepth(data) };
+   if (insert.codeDepth > 0) {
+      forExpansion := GetForExpansion(data, data.macroExpansionCalls[insert.codeDepth - 1]);
+      if (forExpansion.loop != null && forExpansion.codeDepth == originDepth) insert.forExpansion = forExpansion;
+   }
+   array_add(*data.inserts, insert);
+   defer data.inserts.count -= 1;
+   array_add(*data.codeDepths, originDepth);
+   defer data.codeDepths.count -= 1;
 
    // the declarations of the inserted code are in the enclosing scope, but its defers run at the end of the insert (like jai)
    if (cdi.expansion.kind == .BLOCK) {
@@ -7103,10 +7120,14 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
       assert(expansion != null, "macro call has no expansion: %", header.name);
       array_add(*data.macroExpansionCalls, cpc);
       defer data.macroExpansionCalls.count -= 1;
+      array_add(*data.macroCallDepths, GetCodeDepth(data));
+      defer data.macroCallDepths.count -= 1;
 
       // a return in the expansion returns from this macro (code inserted into it can return from somewhere else, see GetInsertReturnDepth)
       array_add(*data.returnDepths, data.macroExpansionCalls.count);
       defer data.returnDepths.count -= 1;
+      array_add(*data.codeDepths, data.macroExpansionCalls.count);
+      defer data.codeDepths.count -= 1;
 
       // a macro that returns a scope (return,macro_constant scope;) doesnt return a value, the scope is only known at compile time (see the .USING case)
       returnTypeIdentifier := GetReturnTypeIdentifier(xx header.type);
@@ -7722,37 +7743,13 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
 }
 
 GenerateLoopControl :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData, lValueOut: *SSAId, spirvType: **Type_Info, lValueOutSpirvType: **Type_Info, identifierOut: *Identifier) -> SSAId {
-   clc := cast(*Code_Loop_Control) node;
+   targetIndex, isContinue := FindLoopControlTarget(data, cast(*Code_Loop_Control) node);
+   if (targetIndex == -1) return 0;
 
-   if #complete clc.control_type == {
-      case .BREAK; #through;
-      case .CONTINUE; {
-         // the innermost loop, or the loop whose iterator is named (break i;)
-         targetIndex := -1;
-         for < data.loopStack {
-            if (it.isMacro) continue;
-            if (clc.target_ident == null || it.iteratorDeclaration == clc.target_ident.resolved_declaration) {
-               targetIndex = it_index;
-               break;
-            }
-         }
-         assert(targetIndex != -1, "% is not inside a loop. loc: %", clc.control_type, GetLocationString(node));
-
-         // the scopes inside the loop are exited
-         GenerateDefers(data, data.loopStack[targetIndex].deferBase, general, function, currentFunction);
-         GenerateLoopExit(data, targetIndex, clc.control_type == .CONTINUE, general, function);
-         return 0;
-      }
-
-      case .REMOVE; {
-         assert(false, "not yet implemented! please dont use this :)");
-      }
-
-      case; assert(false, "not yet implemented! type: %", clc.control_type);
-   }
-
-   assert(false, "didnt return!, node.kind: %, loc: %", node.kind, node.location);
-   return 696969;
+   // the scopes inside the loop are exited
+   GenerateDefers(data, data.loopStack[targetIndex].deferBase, general, function, currentFunction);
+   GenerateLoopExit(data, targetIndex, isContinue, general, function);
+   return 0;
 }
 
 GenerateWhile :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData, lValueOut: *SSAId, spirvType: **Type_Info, lValueOutSpirvType: **Type_Info, identifierOut: *Identifier) -> SSAId {
@@ -7772,6 +7769,7 @@ GenerateWhile :: (data: *CompilationData, node: *Code_Node, general: *BuilderTyp
       continueLabelSSAId   = continueLabelSSAId,
       mergeLabelSSAId      = mergeLabelSSAId,
       deferBase            = data.deferStack.count,
+      codeDepth            = GetCodeDepth(data),
    };
    if (cw.condition.kind == .DECLARATION) loopData.iteratorDeclaration = cast(*Code_Declaration) cw.condition;
    array_add(*data.loopStack, *loopData);
@@ -8155,8 +8153,8 @@ GenerateFor :: (data: *CompilationData, node: *Code_Node, general: *BuilderType,
 
    // a for_expansion, a macro
    if (cf.macro_expansion_procedure_call != null) {
-      array_add(*data.forExpansionCalls, cf.macro_expansion_procedure_call);
-      defer data.forExpansionCalls.count -= 1;
+      array_add(*data.forExpansions, .{ loop = cf, codeDepth = GetCodeDepth(data) });
+      defer data.forExpansions.count -= 1;
       GenerateInstructions(data, cf.macro_expansion_procedure_call, general, function, currentFunction);
       return 0;
    }
@@ -8248,6 +8246,7 @@ GenerateFor :: (data: *CompilationData, node: *Code_Node, general: *BuilderType,
       mergeLabelSSAId      = mergeLabelSSAId,
       deferBase            = data.deferStack.count,
       iteratorDeclaration  = cf.ident_decl,
+      codeDepth            = GetCodeDepth(data),
    };
    array_add(*data.loopStack, *loopData);
 
@@ -11040,7 +11039,7 @@ GetReturnDepth :: (data: *CompilationData, cr: *Code_Return) -> int {
 
    depth := data.returnDepths[data.returnDepths.count - 1];
    assert(depth != RETURN_DEPTH_UNKNOWN, "a return in code inserted from a constant (or anything other than #code, a string or a Code parameter of the macro) is not supported, it isnt known what it returns from. loc: %", GetLocationString(cr));
-   assert(depth != RETURN_DEPTH_UNSUPPORTED, "a return in code that is written in a macro and given to another macro is not supported (jai returns from the procedure for a #code argument, from the macro for the body of a for loop that has a for_expansion. only the second is supported). loc: %", GetLocationString(cr));
+   assert(depth != RETURN_DEPTH_UNSUPPORTED, "a return in code that is written in a macro and given to another macro is only supported in the body of a for loop that has a for_expansion. loc: %", GetLocationString(cr));
    return depth;
 }
 
@@ -11048,17 +11047,20 @@ GetReturnDepth :: (data: *CompilationData, cr: *Code_Return) -> int {
 // what a return in the code of an #insert returns from (see GetReturnDepth). like jai:
 //    code written in the procedure (a #code argument, the body of a for loop that has a for_expansion), given to macros:   the procedure
 //    code written in the macro that inserts it (#insert #code { ... }, #insert "..."):                                      the macro
-//    the body of a for loop written in a macro, inserted by its for_expansion:                                              the macro
+//    the body of a for loop written in a macro, inserted by its for_expansion with #insert,scope(body_scope) body:          the macro
+//    the same with #insert body (the old way, with `it and `it_index):                                                      the procedure
 // the rest is RETURN_DEPTH_UNSUPPORTED (a #code argument written in a macro returns from the procedure in jai, but how it works isnt known well enough)
 // or RETURN_DEPTH_UNKNOWN (code that is a constant...)
 //
-GetInsertReturnDepth :: (data: *CompilationData, expression: *Code_Node) -> int {
-   current := data.macroExpansionCalls.count;
-   origin := GetInsertOriginDepth(data, expression);
+GetInsertReturnDepth :: (data: *CompilationData, cdi: *Code_Directive_Insert) -> int {
+   origin := GetInsertOriginDepth(data, cdi.expression);
 
    if (origin == RETURN_DEPTH_UNKNOWN) return RETURN_DEPTH_UNKNOWN;
-   if (origin == current || origin == 0) return origin;
-   if (origin == current - 1 && array_find(data.forExpansionCalls, data.macroExpansionCalls[current - 1])) return origin;
+   codeDepth := GetCodeDepth(data);
+   if (origin == codeDepth || origin == 0) return origin;
+
+   forExpansion := GetForExpansion(data, data.macroExpansionCalls[codeDepth - 1]);
+   if (forExpansion.loop != null && forExpansion.codeDepth == origin) return ifx cdi.scope_redirection != null then origin else 0;
    return RETURN_DEPTH_UNSUPPORTED;
 }
 
@@ -11070,10 +11072,11 @@ GetInsertReturnDepth :: (data: *CompilationData, expression: *Code_Node) -> int 
 // the compiler copies the code for each parameter, the argument is found by the name of the parameter.
 //
 GetInsertOriginDepth :: (data: *CompilationData, expression: *Code_Node) -> int {
-   depth := data.macroExpansionCalls.count;
+   depth := GetCodeDepth(data); // the #insert is written in the code being generated
    node := expression;
 
    while true {
+      if (depth == RETURN_DEPTH_UNKNOWN) return RETURN_DEPTH_UNKNOWN;
       if (node.kind == .DIRECTIVE_CODE) return depth;
       if (node.kind == .LITERAL && (cast(*Code_Literal) node).value_type == .STRING) return depth; // #insert "..."
       if (node.kind != .IDENT || depth == 0) return RETURN_DEPTH_UNKNOWN;
@@ -11090,10 +11093,149 @@ GetInsertOriginDepth :: (data: *CompilationData, expression: *Code_Node) -> int 
       if (argument == null) return RETURN_DEPTH_UNKNOWN;
 
       node = argument;
-      depth -= 1;
+      depth = data.macroCallDepths[depth - 1];
    }
 
    return RETURN_DEPTH_UNKNOWN;
+}
+
+// where the code being generated was written: 0 is the procedure, n is the macro expansion data.macroExpansionCalls[n - 1]. RETURN_DEPTH_UNKNOWN if it isnt known.
+GetCodeDepth :: (data: *CompilationData) -> int {
+   return ifx data.codeDepths.count > 0 then data.codeDepths[data.codeDepths.count - 1] else 0;
+}
+
+// the for loop that is expanded by the call of a for_expansion. the loop is null if the call isnt one.
+GetForExpansion :: (data: *CompilationData, call: *Code_Procedure_Call) -> ForExpansion {
+   for data.forExpansions  if (it.loop.macro_expansion_procedure_call == call) return it;
+   return .{};
+}
+
+//
+// the loop a break or continue is for (index in CompilationData.loopStack), and if it continues it. -1 if there is nothing to do.
+//
+// a for_expansion can replace the loop controls of the body it inserts:
+//    for y: 0..3  for x: 0..3 { ... #insert (break=break y, continue=break, remove=continue) body; }
+// like jai:
+//    - the ones that are for a loop in the body arent replaced
+//    - the ones that are for the loop that is expanded (break; or by its name from an inner loop) are replaced.
+//      if there is no replacement they are for the innermost loop the #insert is in, also the ones with a name.
+//    - the replacement is as if it was written where the #insert is, so that can be replaced too if it is in the body of another for_expansion
+//
+// so the loops and the #inserts are searched together, from the inside to the outside.
+//
+FindLoopControlTarget :: (data: *CompilationData, clc: *Code_Loop_Control) -> targetIndex: int, isContinue: bool {
+   controlType := clc.control_type;
+   target := clc.target_ident;
+
+   // jai doesnt resolve the names in a replacement. they are searched by name, in the loops that are written in the same macro.
+   isReplacement := false;
+   replacementDepth: int;
+
+   loopIndex := data.loopStack.count - 1;
+   insertIndex := data.inserts.count - 1;
+
+   while true {
+      if (insertIndex >= 0 && data.inserts[insertIndex].loopCount > loopIndex) {
+         insert := *data.inserts[insertIndex];
+         insertIndex -= 1;
+
+         if (target != null) {
+            depth := ifx isReplacement then replacementDepth else GetCodeDepth(data);
+            forExpansion := insert.forExpansion;
+            if (forExpansion.loop == null || forExpansion.codeDepth != depth || GetIteratorName(forExpansion.loop) != target.name) continue;
+         }
+
+         replacement: *Code_Node;
+         if #complete controlType == {
+            case .BREAK;    replacement = insert.directive.break_replacement;
+            case .CONTINUE; replacement = insert.directive.continue_replacement;
+            case .REMOVE;   replacement = insert.directive.remove_replacement;
+         }
+
+         if (replacement == null) {
+            target = null;
+            continue;
+         }
+
+         // { break y; } is break y;
+         while (replacement.kind == .BLOCK) {
+            statements := (cast(*Code_Block) replacement).statements;
+            if (statements.count == 0) return -1, false;
+            if (statements.count > 1) break;
+            replacement = statements[0];
+         }
+
+         // jai gives the replacement as it is in the source, the names in it are not resolved
+         assert(replacement.kind == .LOOP_CONTROL, "this % is replaced by code. only a break, a continue or {} is supported as a replacement in #insert. loc: %, the #insert: %", controlType, GetLocationString(clc), GetLocationString(insert.directive));
+
+         replacementControl := cast(*Code_Loop_Control) replacement;
+         controlType = replacementControl.control_type;
+         target = replacementControl.target_ident;
+         isReplacement = true;
+         replacementDepth = insert.codeDepth;
+
+         if (target != null) {
+            assert(!(target.flags & .HAS_SCOPE_MODIFIER), "a replacement in #insert that names a loop outside of the macro is not supported. loc: %", GetLocationString(target));
+            assert(replacementDepth > 0, "it isnt known where this #insert was written, so the loop its replacement is for isnt known. loc: %", GetLocationString(insert.directive));
+            expansion := data.macroExpansionCalls[replacementDepth - 1].macro_expansion_block;
+            assert(!DeclaresVariable(expansion, target.name, insert.directive), "% in this replacement is the name of a variable of the macro, not only of a loop. give the loop another name. loc: %", target.name, GetLocationString(target));
+         }
+
+         continue;
+      }
+
+      if (loopIndex < 0) break;
+      loop := data.loopStack[loopIndex];
+
+      if (!loop.isMacro) {
+         found := target == null;
+         if (!found && loop.iteratorDeclaration != null) {
+            if (isReplacement) found = loop.codeDepth == replacementDepth && loop.iteratorDeclaration.name == target.name;
+            else               found = loop.iteratorDeclaration == target.resolved_declaration;
+         }
+
+         if (found) {
+            assert(controlType != .REMOVE, "remove is not supported. loc: %", GetLocationString(clc));
+            return loopIndex, controlType == .CONTINUE;
+         }
+      }
+
+      loopIndex -= 1;
+   }
+
+   assert(false, "the loop this % is for was not found. loc: %", controlType, GetLocationString(clc));
+   return -1, false;
+}
+
+GetIteratorName :: (cf: *Code_For) -> string {
+   return ifx cf.ident_it != null then cf.ident_it.name else "it";
+}
+
+// true if the code of a macro declares a variable with this name that isnt the iterator of a loop. the body that is inserted by "insert" isnt code of the macro.
+DeclaresVariable :: (node: *Code_Node, name: string, insert: *Code_Directive_Insert) -> bool {
+   if (node == null) return false;
+
+   if node.kind == {
+      case .DECLARATION;  return (cast(*Code_Declaration) node).name == name;
+      case .BLOCK;
+         for (cast(*Code_Block) node).statements  if DeclaresVariable(it, name, insert) return true;
+      case .IF;
+         ci := cast(*Code_If) node;
+         return DeclaresVariable(ci.then_block, name, insert) || DeclaresVariable(ci.else_block, name, insert);
+      case .CASE;         return DeclaresVariable((cast(*Code_Case) node).then_block, name, insert);
+      case .WHILE;        return DeclaresVariable((cast(*Code_While) node).block, name, insert);
+      case .FOR;          return DeclaresVariable((cast(*Code_For) node).block, name, insert); // the block is what is written in the macro, also if the loop has a for_expansion
+      case .USING;        return DeclaresVariable((cast(*Code_Using) node).expression, name, insert);
+      case .DIRECTIVE_INSERT;
+         if (node == insert) return false;
+         return DeclaresVariable((cast(*Code_Directive_Insert) node).expansion, name, insert);
+      case .COMPOUND_DECLARATION;
+         ccd := cast(*Code_Compound_Declaration) node;
+         if (ccd.operator_type != 0) return false; // a, b = b, a;
+         for ccd.comma_separated_assignment.arguments  if (it.node.kind == .IDENT && (cast(*Code_Ident) it.node).name == name) || DeclaresVariable(it.node, name, insert) return true;
+   }
+
+   return false;
 }
 
 IsMacroProcedure :: (header: *Code_Procedure_Header) -> bool {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# random programs: writes jai procedures with nested loops, switches, defers, macros, pointers and every integer size, and runs them with run.jai (cpu and gpu have to agree).
+# random programs: writes jai procedures with nested loops, for_expansions, switches, defers, macros, pointers and every integer size, and runs them with run.jai (cpu and gpu have to agree).
 # the same seed is always the same programs.
 #
 #    ./fuzz.py                       20 seeds of 40 programs
@@ -79,7 +79,7 @@ class G:
             if r and r[-1].strip() in('return;',) or r and r[-1].strip().startswith(('break','continue')): break
         s.vars=save; return r
     def st(s,ind):
-        p='   '*ind; k=R.randint(0,17); s.depth+=1
+        p='   '*ind; k=R.randint(0,18); s.depth+=1
         try:
             if s.depth>5 or k<=2: return [p+s.out()]
             if k<=4:
@@ -128,10 +128,29 @@ class G:
                 if c==3: 
                     q=s.new('q'); s.vars+=[(q+'.a','s32',False),(q+'.b','u8',False),(q+'.c','bool',False)]; return [p+'%s := mem + %d;'%(q,R.randint(0,3)),p+'O(data, %s.a);'%q]
                 if c==4: return [p+'{ using mem[%d]; a = %s; c = !c; O(data, a + cast(s32) b); }'%(R.randint(0,3),s.e('s32',2))]
+            if k==18:
+                # a loop with a for_expansion, see FOR_EXPANSIONS
+                v=s.new('it'); m,x=R.choice([('','g'),(':FEPlain ','g'),(':FESwap ','g'),(':FEScope ','g'),(':FEScopePlain ','g'),('','o'),(':FOPlain ','o'),(':FOScope ','o')])
+                s.loops.append(v); sv=list(s.vars); s.vars.append((v,'s32',True))
+                r=[p+'for %s%s: f%s {'%(m,v,x)]+s.block(ind+1,R.randint(1,4))+[p+'}']; s.loops.pop(); s.vars=sv; return r
             if k==17 and s.depth>2 and R.random()<.3: return [p+'if %s return;'%s.b(1)]
             return [p+'HX(%s);'%s.e('s32',2)]
         finally: s.depth-=1
 
+
+# for_expansions that replace break and continue (FEPlain and FEScopePlain dont). the ones of FO loop over an FE, so the replacements are replaced too.
+# FESwap is the old way (backticks, deprecated in jai), the others the new one (scopes).
+FOR_EXPANSIONS = '''FE :: struct { n: s32; a: [3] s32; data: *TestData; }
+FO :: struct { g: FE; }
+for_expansion :: (g: FE, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand { for y: 0..g.n { defer O(g.data, 41); for x: 0..1 { it := cast(s32) (y * 10 + x); it_index := x; #scope_bind(iterators)(it, it_index); defer O(g.data, 42); #insert,scope(body_scope) (break=break y, continue=continue y) body; O(g.data, 43); } O(g.data, 44); } }
+FEPlain :: (g: FE, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand { for it, it_index: g.a { #scope_bind(iterators)(it, it_index); for x: 0..1 { #insert,scope(body_scope) body; O(g.data, 45); } O(g.data, 46); } }
+FESwap :: (g: FE, body: Code, flags: For_Flags) #expand { for y: 0..g.n { for x: 0..1 { `it := cast(s32) (y * 10 + x); `it_index := x; #insert (break={ continue; }, continue=break) body; O(g.data, 47); } O(g.data, 48); } }
+FEScope :: (g: FE, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand { for y: 0..g.n { for x: 0..1 { it := cast(s32) (y * 10 + x); it_index := x; #scope_bind(iterators)(it, it_index); #insert,scope(body_scope) (break=break y, continue={}) body; O(g.data, 49); } O(g.data, 50); } }
+FEScopePlain :: (g: FE, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand { y := 0; while go := y <= g.n { y += 1; for x: 0..1 { it := cast(s32) (y * 10 + x); it_index := x; #scope_bind(iterators)(it, it_index); #insert,scope(body_scope) (continue=continue go) body; O(g.data, 51); } O(g.data, 52); } }
+for_expansion :: (o: FO, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand { for t: 0..1 { for q: o.g { it := cast(s32) t * 100 + q; it_index := 0; #scope_bind(iterators)(it, it_index); #insert,scope(body_scope) (break=break q, continue=break t) body; O(o.g.data, 53); } O(o.g.data, 54); } }
+FOPlain :: (o: FO, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand { for t: 0..1 { for :FESwap q: o.g { it := cast(s32) t * 100 + q; it_index := 0; #scope_bind(iterators)(it, it_index); if q == 1 continue; #insert,scope(body_scope) body; O(o.g.data, 55); } O(o.g.data, 56); } }
+FOScope :: (o: FO, body: Code, flags: For_Flags, iterators: Scope, body_scope: Scope) #expand { for t: 0..1 { for :FEScope q: o.g { it := cast(s32) t * 100 + q; it_index := 0; #scope_bind(iterators)(it, it_index); for z: 0..1 { #insert,scope(body_scope) (break=break q, continue=continue t) body; } O(o.g.data, 57); } O(o.g.data, 58); } }
+'''
 
 def generate(seed):
     R.seed(seed); N = PROGRAMS; lines = []; w = lines.append
@@ -144,9 +163,9 @@ HB :: inline (a: s32, b: s32) -> s32 { x := a; while x > b { x = x / 2; if x < 3
 HM :: (a: s32, b: s32) -> s32 #expand { if a > 5 return b; x := a; for 0..1 { x += b; if x > 100 return 3; } return x; }
 HS :: (s: FS) -> s32 { return ifx s.c then s.a else cast(s32) s.b; }
 HX :: (a: s32, caller := #scope_caller) #expand { defer O(caller.data, a); if a < 0 return; O(caller.data, 1000); defer O(caller.data, 2000); if a & 1 return; O(caller.data, 3000); }
-''')
+''' + FOR_EXPANSIONS)
     for i in range(N):
-        g=G(); w('Z%d_%d :: (data: *TestData) {\n   mem := cast(*FS) data.memory;'%(seed,i)); w('\n'.join(g.block(1,R.randint(5,12)))); w('} @gputest\n')
+        g=G(); w('Z%d_%d :: (data: *TestData) {\n   mem := cast(*FS) data.memory;\n   fg: FE; fg.n = data.i[1]; fg.a[1] = data.n[2]; fg.data = data; fo: FO; fo.g = fg;'%(seed,i)); w('\n'.join(g.block(1,R.randint(5,12)))); w('} @gputest\n')
     return '\n'.join(lines) + '\n'
 
 def run(seed):
