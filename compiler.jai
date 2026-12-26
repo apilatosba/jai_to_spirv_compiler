@@ -7906,7 +7906,7 @@ GenerateInstructions :: (data: *CompilationData, node: *Code_Node, general_: *Bu
       //
       //    a, b := F();      the call is generated, then the declarations. their values are Code_Extracts of the call (see the .EXTRACT case)
       //    a, b := x, y;     the declarations, their values are Code_Extracts of x, y
-      //    a, b = b, a;      all the values are generated before they are stored
+      //    a, b = b, a;      all the values are generated before they are stored. a, b += x, y; too
       //
       case .COMPOUND_DECLARATION;
          return GenerateCompoundDeclaration(data, node, general, function, currentFunction, additionalData, lValueOut, spirvType, lValueOutSpirvType, identifierOut);
@@ -8720,59 +8720,11 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
 
          // like jai, the left side (its address and its value) is evaluated before the right side: in a[F()] += G(); F is called first, and G doesnt change the value that is added to
 
-         // p += n, p -= n (see OffsetPointer)
-         if (leftType.type == TYPE_INFO_POINTER_TAG) {
-            assert(cbo.operator_type == .PLUS_ASSIGN || cbo.operator_type == .MINUS_ASSIGN, "loc: %", GetLocationString(node));
-
-            pointerLValueSSAId: SSAId = U32_MAX;
-            pointerLValueSpirvType: *Type_Info;
-            pointerSpirvType: *Type_Info;
-            pointerSSAId := GenerateInstructions(data, cbo.left, general, function, currentFunction, lValueOut = *pointerLValueSSAId, spirvType = *pointerSpirvType, lValueOutSpirvType = *pointerLValueSpirvType);
-            assert(pointerSpirvType != null && pointerSpirvType.type == TYPE_INFO_POINTER_TAG, "loc: %", GetLocationString(node));
-
-            offsetSSAId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = cast(*Type_Info) u64 });
-
-            resultSSAId := OffsetPointer(data, function, pointerSSAId, cast(*TypeInfoPointer) pointerSpirvType, offsetSSAId, cbo.operator_type == .MINUS_ASSIGN, node);
-
-            assert(pointerLValueSSAId != U32_MAX && pointerLValueSpirvType != null, "the pointer cant be assigned. loc: %", GetLocationString(node));
-            AssertWritable(data, cast(*TypeInfoPointer) pointerLValueSpirvType, node);
-            Store(data, function, pointerLValueSSAId, resultSSAId, (cast(*TypeInfoPointer) pointerLValueSpirvType).storageClass, pointerSpirvType);
-            RETURN(resultSSAId, null);
-         }
-
-         operatorType := GetOperatorFromCompoundAssignment(cbo.operator_type);
-
-         // the right side has the type of the left side, except "vector op= scalar" where it is the component type of the vector (it is broadcast)
-         _, broadcastRightType := GetArithmeticOperandTypes(leftType, rightType, operatorType);
-         rightShouldHaveBeenType := ifx broadcastRightType != rightType then broadcastRightType else leftType;
-
-         leftLValueSSAId: SSAId = U32_MAX;
-         leftLValueSpirvType: *Type_Info;
-         leftRValueSSAId := GenerateInstructions(data, cbo.left, general, function, currentFunction, lValueOut = *leftLValueSSAId, lValueOutSpirvType = *leftLValueSpirvType);
-
-         rightId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = rightShouldHaveBeenType });
-
-         assert(leftLValueSSAId != U32_MAX, "lvalue was not set");
-         assert(leftLValueSpirvType != null);
-         assert(leftLValueSpirvType.type == TYPE_INFO_POINTER_TAG);
-
-         tipLeftLValue := cast(*TypeInfoPointer) leftLValueSpirvType;
-         AssertWritable(data, tipLeftLValue, node);
-
-         binaryArithmeticSpirvType: *Type_Info;
-         binaryArithmeticSSAId := DoBinaryArithmetic(data, function, leftType, leftRValueSSAId, rightShouldHaveBeenType, rightId, operatorType, node, spirvType = *binaryArithmeticSpirvType);
-         assert(binaryArithmeticSpirvType != null);
-
-         Store(
-            data,
-            function,
-            leftLValueSSAId,
-            binaryArithmeticSSAId,
-            tipLeftLValue.storageClass,
-            binaryArithmeticSpirvType
-         );
-
-         RETURN(binaryArithmeticSSAId, null);
+         target := GenerateCompoundAssignmentTarget(data, cbo.left, general, function, currentFunction);
+         valueType := GetCompoundAssignmentValueType(leftType, rightType, cbo.operator_type, node);
+         valueSSAId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
+         resultSSAId := StoreCompoundAssignment(data, function, target, valueSSAId, valueType, cbo);
+         RETURN(resultSSAId, null);
       }
 
       // there is a problem with this. i assume that this is assignment operator. but it is not always one. i mean a little different sometimes.
@@ -9989,6 +9941,39 @@ GenerateFor :: (data: *CompilationData, node: *Code_Node, general: *BuilderType,
    return 0;
 }
 
+// writes the OpVariable of a declaration, without giving it a value
+DeclareVariable :: (data: *CompilationData, cd: *Code_Declaration, general: *BuilderType) {
+   variableIdentifier: Identifier = .{ type = .Variable, variable.declaration = cd };
+   variableSSAId := GetSSAId(data, variableIdentifier);
+   storageClass := GetVariableStorageClass(data, variableIdentifier);
+   pointerTypeIdentifier := GetPointerTypeIdentifier(GetNodeType(cd), storageClass);
+
+   // a declaration can be generated more than once (if it is in a deferred block), it is declared once
+   if (table_contains(*data.declaredVariables, cd)) {
+   } else if (DeclareNotedVariable(data, cd, variableIdentifier)) {
+      // it gets written to "Types, variables and constants" section.
+   } else if (data.isBlockReachable) {
+      TableAdd(*data.declaredVariables, cd, .{});
+
+      // cant be untyped (VUID-StandaloneSpirv-OpTypeUntypedPointerKHR-11417)
+      operands: [..] Any;
+      array_add(*operands, GetSSAId(data, pointerTypeIdentifier));
+      array_add(*operands, variableSSAId);
+      array_add(*operands, storageClass);
+
+      #if SPIRV_BUILDER_TYPE == .String {
+         print_to_builder(general, "; %\n", GetVariableName(variableIdentifier));
+      }
+
+      WriteSingleInstruction(
+         general,
+         .Variable,
+         .. operands
+      );
+      NoteBufferPointerDeclaration(data, variableSSAId, pointerTypeIdentifier._type);
+   }
+}
+
 GenerateDeclaration :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData, lValueOut: *SSAId, spirvType: **Type_Info, lValueOutSpirvType: **Type_Info, identifierOut: *Identifier) -> SSAId {
    cd := cast(*Code_Declaration) node;
 
@@ -10051,30 +10036,7 @@ GenerateDeclaration :: (data: *CompilationData, node: *Code_Node, general: *Buil
       Store(data, function, variableSSAId, defaultSSAId, storageClass, variableType);
    }
 
-   // a declaration can be generated more than once (if it is in a deferred block), it is declared once
-   if (table_contains(*data.declaredVariables, cd)) {
-   } else if (DeclareNotedVariable(data, cd, variableIdentifier)) {
-      // it gets written to "Types, variables and constants" section.
-   } else if (data.isBlockReachable) {
-      TableAdd(*data.declaredVariables, cd, .{});
-
-      // cant be untyped (VUID-StandaloneSpirv-OpTypeUntypedPointerKHR-11417)
-      operands: [..] Any;
-      array_add(*operands, GetSSAId(data, pointerTypeIdentifier));
-      array_add(*operands, variableSSAId);
-      array_add(*operands, storageClass);
-
-      #if SPIRV_BUILDER_TYPE == .String {
-         print_to_builder(general, "; %\n", GetVariableName(variableIdentifier));
-      }
-
-      WriteSingleInstruction(
-         general,
-         .Variable,
-         .. operands
-      );
-      NoteBufferPointerDeclaration(data, variableSSAId, pointerTypeIdentifier._type);
-   }
+   DeclareVariable(data, cd, general);
 
    if (identifierOut != null) identifierOut.* = variableIdentifier;
    RETURN(variableSSAId, pointerTypeIdentifier._type);
@@ -10194,12 +10156,131 @@ GenerateArrayViewOfFixedArray :: (data: *CompilationData, arrayNode: *Code_Node,
    return viewSSAId;
 }
 
+// the left side of a compound assignment (x += y)
+CompoundAssignmentTarget :: struct {
+   addressSSAId: SSAId;
+   addressType:  *TypeInfoPointer;
+   valueSSAId:   SSAId; // the value before the assignment
+   valueType:    *Type_Info;
+}
+
+GenerateCompoundAssignmentTarget :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header) -> CompoundAssignmentTarget {
+   target: CompoundAssignmentTarget;
+   target.addressSSAId = U32_MAX;
+   addressType: *Type_Info;
+   target.valueSSAId = GenerateInstructions(data, node, general, function, currentFunction, lValueOut = *target.addressSSAId, spirvType = *target.valueType, lValueOutSpirvType = *addressType);
+
+   assert(target.addressSSAId != U32_MAX && addressType != null && addressType.type == TYPE_INFO_POINTER_TAG, "this cant be assigned. loc: %", GetLocationString(node));
+   target.addressType = cast(*TypeInfoPointer) addressType;
+   AssertWritable(data, target.addressType, node);
+   return target;
+}
+
+// the type the right side of a compound assignment is converted to: the type of the left side,
+// except "vector op= scalar" where it is the component type of the vector (it is broadcast), and "pointer += integer" where it is u64 (see OffsetPointer)
+GetCompoundAssignmentValueType :: (leftType: *Type_Info, rightType: *Type_Info, operatorType: Operator_Type, node: *Code_Node) -> *Type_Info {
+   if (leftType.type == TYPE_INFO_POINTER_TAG) return cast(*Type_Info) u64;
+   binaryOperator := GetOperatorFromCompoundAssignment(operatorType, node);
+   if (binaryOperator == .SHIFT_LEFT || binaryOperator == .SHIFT_RIGHT) return leftType;
+
+   leftInfo, leftIsNumeric := GetNumericInfo(leftType);
+   rightInfo, rightIsNumeric := GetNumericInfo(rightType);
+   isBroadcast := leftIsNumeric && rightIsNumeric && leftInfo.components > 1 && rightInfo.components == 1;
+   return ifx isBroadcast then GetNumericType(leftInfo.kind, leftInfo.bitSize, 1) else leftType;
+}
+
+// target op= value. the value is of the type GetCompoundAssignmentValueType gives. returns the new value of the target
+StoreCompoundAssignment :: (data: *CompilationData, function: *BuilderType, target: CompoundAssignmentTarget, valueSSAId: SSAId, valueType: *Type_Info, cbo: *Code_Binary_Operator) -> SSAId {
+   resultSSAId: SSAId;
+   resultType: *Type_Info;
+
+   leftType := GetNodeType(cbo.left);
+   if (leftType.type == TYPE_INFO_POINTER_TAG) {
+      // p += n, p -= n (see OffsetPointer)
+      assert(cbo.operator_type == .PLUS_ASSIGN || cbo.operator_type == .MINUS_ASSIGN, "loc: %", GetLocationString(cbo));
+      assert(target.valueType != null && target.valueType.type == TYPE_INFO_POINTER_TAG, "loc: %", GetLocationString(cbo));
+      resultSSAId = OffsetPointer(data, function, target.valueSSAId, cast(*TypeInfoPointer) target.valueType, valueSSAId, cbo.operator_type == .MINUS_ASSIGN, cbo);
+      resultType = target.valueType;
+   } else {
+      resultSSAId = DoBinaryArithmetic(data, function, leftType, target.valueSSAId, valueType, valueSSAId, GetOperatorFromCompoundAssignment(cbo.operator_type, cbo), cbo, spirvType = *resultType);
+      assert(resultType != null, "loc: %", GetLocationString(cbo));
+   }
+
+   Store(data, function, target.addressSSAId, resultSSAId, target.addressType.storageClass, resultType);
+   return resultSSAId;
+}
+
+// the variable an address expression starts from (a for a.b[i].c), null if it is something else. isThroughPointer is whether the memory is not in that variable, but where a pointer points to
+GetVariableOfAddress :: (data: *CompilationData, node: *Code_Node) -> *Code_Declaration, bool {
+   node = SkipScopeAccess(node);
+
+   base: *Code_Node;
+   if node.kind == {
+      case .IDENT;
+         ci := cast(*Code_Ident) node;
+         isUsingAccess, usingAccess := table_find(*data.usingAccesses, ci);
+         if (!isUsingAccess) return ci.resolved_declaration, false;
+         variable, isThroughPointer := GetVariableOfAddress(data, usingAccess);
+         return variable, isThroughPointer;
+
+      case .BINARY_OPERATOR;
+         cbo := cast(*Code_Binary_Operator) node;
+         if (cbo.operator_type == #char "." || cbo.operator_type == .ARRAY_SUBSCRIPT) base = cbo.left;
+
+      case .UNARY_OPERATOR;
+         cuo := cast(*Code_Unary_Operator) node;
+         if (cuo.operator_type == .POSTFIX_DEREFERENCE || cuo.operator_type == .POINTER_DEREFERENCE) base = cuo.subexpression;
+   }
+   if (base == null) return null, true;
+
+   variable, isThroughPointer := GetVariableOfAddress(data, base);
+   baseType := UnwindVariantsAllTheWay(GetNodeType(base));
+   return variable, isThroughPointer || baseType.type == TYPE_INFO_POINTER_TAG || IsArrayOfType(baseType, .VIEW);
+}
+
+//
+// a, b += a;    one value for all the targets, and a target is stored before the value is given to the next one. what b gets is not clear in jai (0.3.003):
+//    a scalar variable is the old a or the new a, depending on whether the address of a is taken somewhere in the procedure.
+//    a vector is the new one (it is passed by reference), also in v.xy, u = v.yz;
+// so it is an error. everything else (a member, an array element, an expression) is evaluated once before the first store, also in jai.
+//
+AssertValueIsNotATarget :: (data: *CompilationData, ccd: *Code_Compound_Declaration, source: *Code_Node) {
+   if (!IsLValueExpression(data, source)) return;
+   isVector := IsNumericVector(GetNodeType(source));
+   isVariable := source.kind == .IDENT;
+   if (!isVector && !isVariable) return;
+
+   variable, isThroughPointer := GetVariableOfAddress(data, source);
+   isStored := ccd.operator_type == 0 || ccd.operator_type == #char "=";
+   if (isVariable && !isThroughPointer && isStored) return; // a, b = a; doesnt change a
+
+   targets := ccd.comma_separated_assignment.arguments;
+   for 0..targets.count - 2 { // there is no target after the last one
+      if (targets[it].modifier == .DECLARE || (ccd.operator_type == 0 && targets[it].modifier != .ASSIGN)) continue;
+      targetVariable, isTargetThroughPointer := GetVariableOfAddress(data, targets[it].node);
+      canChange := (isThroughPointer && isTargetThroughPointer) || variable == targetVariable;
+      assert(!canChange, "the value of this assignment can be changed by its first targets, and jai doesnt say if the next ones get the old or the new value. copy it to a variable first: x := a; a, b += x; loc: %", GetLocationString(source));
+   }
+}
+
+//
+//    a, b := x, y;      declares a and b
+//    a, b = x, y;       all the values are evaluated, then they are stored from left to right. so b, a = a, b; swaps them
+//    a, b += x, y;      the same, a target is loaded just before it is stored: a, a += 1, 2; adds 3
+//    a, b += x;         x is evaluated once and it is the value of every target (see AssertValueIsNotATarget)
+//    a, b += F();       F returns a value for each target
+//    c:, a += x, y;     declares c, it is x (nothing is added to it)
+//    c, a= := x, y;     declares c and assigns a
+//
 GenerateCompoundDeclaration :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData, lValueOut: *SSAId, spirvType: **Type_Info, lValueOutSpirvType: **Type_Info, identifierOut: *Identifier) -> SSAId {
    ccd := cast(*Code_Compound_Declaration) node;
    source := ccd.declaration_properties.expression;
    targets := ccd.comma_separated_assignment.arguments;
 
-   if (ccd.operator_type == 0) {
+   onlyDeclares := ccd.operator_type == 0;
+   for targets  if (it.modifier == .ASSIGN) onlyDeclares = false;
+
+   if (onlyDeclares) {
       if (source != null && source.kind == .PROCEDURE_CALL) GenerateInstructions(data, source, general, function, currentFunction);
 
       for targets {
@@ -10210,11 +10291,34 @@ GenerateCompoundDeclaration :: (data: *CompilationData, node: *Code_Node, genera
       return 0;
    }
 
-   assert(ccd.operator_type == #char "=", "% on more than one value is not supported. loc: %", ccd.operator_type, GetLocationString(node));
-   assert(source != null);
+   Declares :: (target: Code_Comma_Separated_Argument, operatorType: Operator_Type) -> bool {
+      return target.modifier == .DECLARE || (operatorType == 0 && target.modifier != .ASSIGN);
+   }
+
+   // the operator that is applied to a target, "=" if it is only stored
+   GetTargetOperator :: (target: Code_Comma_Separated_Argument, operatorType: Operator_Type) -> Operator_Type {
+      return ifx operatorType == 0 || Declares(target, operatorType) then cast(Operator_Type) #char "=" else operatorType;
+   }
+
+   // the type a value is converted to before it is given to its target
+   GetValueType :: (target: Code_Comma_Separated_Argument, valueType: *Type_Info, caller := #scope_caller) -> *Type_Info #expand {
+      data, ccd, node := caller.data, caller.ccd, caller.node;
+      targetType := GetNodeType(target.node);
+      operatorType := GetTargetOperator(target, ccd.operator_type);
+      if (operatorType == #char "=") return targetType;
+
+      cbo: Code_Binary_Operator;
+      cbo.location = node.location;
+      cbo.operator_type = GetOperatorFromCompoundAssignment(operatorType, node);
+      AssertNotUserOperator(targetType, valueType, *cbo);
+      return GetCompoundAssignmentValueType(targetType, valueType, operatorType, node);
+   }
+
+   assert(source != null, "loc: %", GetLocationString(node));
 
    values := NewArray(targets.count, SSAId,, temp);
    valueTypes := NewArray(targets.count, *Type_Info,, temp);
+   valueNodes := NewArray(targets.count, *Code_Node,, temp);
 
    if (source.kind == .PROCEDURE_CALL) {
       header := GetHeaderFromCodeProcedureCall(cast(*Code_Procedure_Call) source);
@@ -10223,23 +10327,62 @@ GenerateCompoundDeclaration :: (data: *CompilationData, node: *Code_Node, genera
 
       GenerateInstructions(data, source, general, function, currentFunction);
       found, structSSAId := table_find(*data.multipleReturnValues, cast(*Code_Procedure_Call) source);
-      assert(found);
+      assert(found, "the values of this call are not known. loc: %", GetLocationString(source));
 
       for targets {
+         valueNodes[it_index] = source;
          valueTypes[it_index] = GetMultipleReturnValueType(procedureType, it_index);
          values[it_index] = EmitCompositeExtract(data, function, .{ type = ._Type, _type = valueTypes[it_index] }, structSSAId, .[it_index]);
       }
-   } else {
-      assert(source.kind == .COMMA_SEPARATED_ARGUMENTS, "kind: %, loc: %", source.kind, GetLocationString(source));
+   } else if (source.kind == .COMMA_SEPARATED_ARGUMENTS) {
       csa := cast(*Code_Comma_Separated_Arguments) source;
       assert(csa.arguments.count == targets.count, "loc: %", GetLocationString(node));
 
       for csa.arguments {
-         values[it_index] = GenerateInstructions(data, it.node, general, function, currentFunction, .{ spirvShouldHaveBeenType = GetNodeType(targets[it_index].node) }, spirvType = *valueTypes[it_index]);
+         valueNodes[it_index] = it.node;
+         values[it_index] = GenerateInstructions(data, it.node, general, function, currentFunction, .{ spirvShouldHaveBeenType = GetValueType(targets[it_index], GetNodeType(it.node)) }, spirvType = *valueTypes[it_index]);
+      }
+   } else {
+      // one value for all the targets. a constant is generated in the type of each target, anything else is evaluated once
+      AssertValueIsNotATarget(data, ccd, source);
+      sourceType := GetNodeType(source);
+      _, isConstant := EvaluateConstant(data, source);
+
+      for targets {
+         valueNodes[it_index] = source;
+         if (isConstant) {
+            values[it_index] = GenerateInstructions(data, source, general, function, currentFunction, .{ spirvShouldHaveBeenType = GetValueType(it, sourceType) }, spirvType = *valueTypes[it_index]);
+         } else if (it_index == 0) {
+            values[0] = GenerateInstructions(data, source, general, function, currentFunction, spirvType = *valueTypes[0]);
+         } else {
+            values[it_index] = values[0];
+            valueTypes[it_index] = valueTypes[0];
+         }
       }
    }
 
    for targets {
+      operatorType := GetTargetOperator(it, ccd.operator_type);
+
+      if (operatorType != #char "=") {
+         valueType := GetValueType(it, valueTypes[it_index]);
+         target := GenerateCompoundAssignmentTarget(data, it.node, general, function, currentFunction);
+         valueSSAId := ConvertValue(data, function, values[it_index], valueTypes[it_index], valueType, it.node);
+
+         cbo: Code_Binary_Operator;
+         cbo.location = node.location;
+         cbo.operator_type = operatorType;
+         cbo.left = it.node;
+         cbo.right = valueNodes[it_index];
+         StoreCompoundAssignment(data, function, target, valueSSAId, valueType, *cbo);
+         continue;
+      }
+
+      if (Declares(it, ccd.operator_type)) {
+         assert(it.node.kind == .IDENT, "kind: %, loc: %", it.node.kind, GetLocationString(it.node));
+         DeclareVariable(data, (cast(*Code_Ident) it.node).resolved_declaration, general);
+      }
+
       targetSpirvType: *Type_Info;
       targetSSAId := GenerateInstructions(data, it.node, general, function, currentFunction, .{ isLValue = true }, spirvType = *targetSpirvType);
       assert(targetSpirvType != null && targetSpirvType.type == TYPE_INFO_POINTER_TAG, "loc: %", GetLocationString(it.node));
@@ -16291,7 +16434,7 @@ GetIntegerOpFromOperatorType :: (type: Operator_Type, signedness: Signedness) ->
 }
 
 // returns the binary operator a compound assignment applies. for example .MINUS_ASSIGN -> #char "-"
-GetOperatorFromCompoundAssignment :: (type: Operator_Type) -> Operator_Type {
+GetOperatorFromCompoundAssignment :: (type: Operator_Type, node: *Code_Node) -> Operator_Type {
    if type == {
       case .PLUS_ASSIGN;         return #char "+";
       case .MINUS_ASSIGN;        return #char "-";
@@ -16303,7 +16446,7 @@ GetOperatorFromCompoundAssignment :: (type: Operator_Type) -> Operator_Type {
       case .BITWISE_XOR_ASSIGN;  return #char "^";
       case .SHIFT_LEFT_ASSIGN;   return .SHIFT_LEFT;
       case .SHIFT_RIGHT_ASSIGN;  return .SHIFT_RIGHT;
-      case; assert(false, "not yet implemented! type: %", type); return 0;
+      case; assert(false, "% is not supported in a shader. loc: %", type, GetLocationString(node)); return 0;
    }
 }
 

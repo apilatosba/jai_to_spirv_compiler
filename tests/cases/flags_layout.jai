@@ -264,7 +264,7 @@ FlagsLayout_M26 :: (data: *TestData) {
    c:, a = LR(1);
    Out(data, c);
    Out(data, a);
-} @compileerror @"PLUS_ASSIGN on more than one value is not supported"
+} @gputest
 
 FlagsLayout_M27 :: (data: *TestData) {
    x: s32 = -5;
