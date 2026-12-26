@@ -36,8 +36,7 @@ ProcessMessage :: (message: *Message) {
                TableAdd(*globalConstantDeclarations, it.expression, .{});
             }
 
-            // the following doesnt work:
-            //    if (starts_with(it.expression.enclosing_load.enclosing_import.module_name, MODULE_NAME));
+            // the variables of this module cant be detected by the name of the module they are in (enclosing_load.enclosing_import.module_name),
             // because the variables are "#insert #run ..." so the "module_name" is an empty string.
             // jai thinks it comes from a string, not from the module it is written in.
             // for that reason i think detecting variables via a note is a better approach than detecting by its name.
@@ -923,21 +922,6 @@ rtxPipelinePushDataVariableIdentifier:    Identifier;
 computePipelinePushDataVariableIdentifier:  Identifier;
 builtinVariableIdentifiers:               [BUILTIN_VARIABLES.count] Identifier;
 
-MODULE_NAME :: #run GetModuleName();
-
-GetFolderName :: (path: string) -> string {
-   return path_filename(trim_right(path_strip_filename(path), "/\\"));
-}
-
-GetModuleName :: () -> string {
-   fileName := path_filename(#file);
-   if (fileName == "module.jai") {
-      return GetFolderName(#filepath);
-   } else {
-      return path_strip_extension(fileName);
-   }
-}
-
 
 // when i start to compile shaders in parallel, i need to synchronize access to this table      - apila, 23/05/26
 entryPoints:                  Table(*Code_Procedure_Header, struct {});
@@ -961,46 +945,6 @@ RAHIT_SHADER_NOTE_NAME     :: "rahit";
 RINT_SHADER_NOTE_NAME      :: "rint";
 RCALL_SHADER_NOTE_NAME     :: "rcall";
 COMPUTE_SHADER_NOTE_NAME   :: "compute";
-
-AggregateUsedFunctions :: (entryPoint: *Code_Procedure_Header, functionDependencyTable: Table(*Code_Procedure_Header, [..] *Code_Procedure_Header), compiledFunctions: Table(*Code_Procedure_Header, BuilderType)) -> BuilderType {
-   EnqueueIfNotSeen :: (item: *Code_Procedure_Header, caller := #scope_caller) #expand {
-      contains := table_contains(*caller.seen, item);
-      if (contains) return;
-
-      Enqueue(*caller.frontier, item);
-      TableAdd(*caller.seen, item, .{});
-   }
-
-   result: BuilderType;
-   frontier: Queue(*Code_Procedure_Header);
-   seen: Table(*Code_Procedure_Header, struct {});
-
-   found, firstLevelDependencies := table_find(*functionDependencyTable, entryPoint);
-   assert(found);
-
-   for firstLevelDependencies {
-      EnqueueIfNotSeen(it);
-   }
-
-   while true {
-      isDequeued, dependency := Dequeue(*frontier);
-      if (!isDequeued) break;
-
-      dependencySpirv := table_find_pointer(*compiledFunctions, dependency);
-      assert(dependencySpirv != null);
-
-      AppendBuffers(*result, dependencySpirv);
-
-      found, dependeciesOfTheDependency := table_find(*functionDependencyTable, dependency);
-      assert(found);
-
-      for dependeciesOfTheDependency {
-         EnqueueIfNotSeen(it);
-      }
-   }
-
-   return result;
-}
 
 // how_to/250_how_parameters_are_passed.jai
 IsSmallArgument :: (type: *Type_Info) -> bool {
@@ -1207,7 +1151,7 @@ IsProcedureShaderEntryPoint :: (header: *Code_Procedure_Header) -> bool {
 // jblow said on discord that he will move the alignment field to Type_Info_Struct. so the problem above is no more.
 //          - apila, 29/04/26
 //
-// it is there now, alignof uses Type_Info_Struct.alignment.
+// it is there now, but jai doesnt always fill it in. see alignof.
 //
 
 SSAId :: #type,distinct u32;
@@ -1638,15 +1582,6 @@ CompareMemberType :: (a_: *Type_Info, b_: *Type_Info, isPointee := false) -> boo
    return true;
 }
 
-// == must be defined on T
-ArrayEquals :: (a: [] $T, b: [] T) -> bool {
-   if a.count != b.count return false;
-   for a {
-      if it != b[it_index] return false;
-   }
-   return true;
-}
-
 IdentifierHash :: (using identifier: Identifier) -> u32 {
    if #complete type == {
       case .Invalid; assert(false); return 69;
@@ -1741,92 +1676,6 @@ IdentifierCompare :: (a: Identifier, b: Identifier) -> bool {
    }
 
    assert(false, "type: %", type);
-}
-
-// now unused but could be of use if i change how i store types. maybe possibly Clueless
-DoesTypeContainPointer :: (type: *Type_Info) -> bool {
-   if type.type == {
-      case .INTEGER;
-         return false;
-      case .FLOAT;
-         return false;
-      case .BOOL;
-         return false;
-      case .STRING;
-         return true;
-      case .POINTER;
-         return true;
-
-      case TYPE_INFO_POINTER_TAG;
-         return true;
-
-      case TYPE_INFO_IMAGE_TAG;
-         return false;
-
-      case TYPE_INFO_RUNTIME_ARRAY_TAG;
-         return false;
-
-      case TYPE_INFO_SAMPLED_IMAGE_TAG;
-         return false;
-
-      case .PROCEDURE;
-         tip := cast(*Type_Info_Procedure) type;
-
-         for tip.return_types {
-            if (DoesTypeContainPointer(it)) {
-               return true;
-            }
-         }
-
-         for tip.argument_types {
-            if (DoesTypeContainPointer(it)) {
-               return true;
-            }
-         }
-
-         return false;
-
-      case .VOID;
-         return false;
-      case .STRUCT;
-         tis := cast(*Type_Info_Struct) type;
-         for GetStructMembers(tis) {
-            if (DoesTypeContainPointer(it.type)) {
-               return true;
-            }
-         }
-
-         return false;
-
-      case .ARRAY;
-         tia := cast(*Type_Info_Array) type;
-         assert(tia.array_type == .FIXED, "tia.array_type: %", tia.array_type);
-
-         return DoesTypeContainPointer(tia.element_type);
-      case .OVERLOAD_SET;
-         assert(false, "OVERLOAD_SET");
-      case .ANY;
-         assert(false, "ANY");
-      case .ENUM;
-         return false;
-      case .POLYMORPHIC_VARIABLE;
-         assert(false, "POLYMORPHIC_VARIABLE");
-      case .TYPE;
-         assert(false, "TYPE");
-      case .CODE;
-         assert(false, "CODE");
-      case .SCOPE;
-         assert(false, "SCOPE");
-      case .UNTYPED_LITERAL;
-         assert(false, "UNTYPED_LITERAL");
-      case .UNTYPED_ENUM;
-         assert(false, "UNTYPED_ENUM");
-      case .VARIANT;
-         assert(false, "VARIANT");
-   }
-
-   assert(false);
-   return false;
 }
 
 IdentifierWriteStatus :: enum {
@@ -2989,15 +2838,6 @@ WriteRuntimeArrayStrideDecoration :: (data: *CompilationData, b: *BuilderType, i
    } else {
       #assert(false, "not implemented!");
    }
-}
-
-AddFixedArray :: (typeName: string, size: int, elementTypeName: string) {
-   codeString := sprint("% :: [%] %;", typeName, size, elementTypeName);
-   add_build_string(codeString, -1);
-}
-
-AppendBuffers :: (builder: *BuilderType, appendFrom: *BuilderType) {
-   array_add(builder, .. stealFrom.*);
 }
 
 AppendAndStealBuffers :: (builder: *BuilderType, stealFrom: *BuilderType) {
@@ -8031,7 +7871,7 @@ GenerateIf :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, 
       endLabelSSAId
    );
 
-   return 321321; // doesnt matter since if doesnt return. need to update this when i implement ifx.
+   return 321321; // doesnt matter, an if doesnt have a value (ifx returned above)
 }
 
 GenerateReturn :: (data: *CompilationData, node: *Code_Node, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, additionalData: GenerateInstructionsData, lValueOut: *SSAId, spirvType: **Type_Info, lValueOutSpirvType: **Type_Info, identifierOut: *Identifier) -> SSAId {
@@ -9095,23 +8935,6 @@ IsIntScalarOrVector :: (type_: *Type_Info) -> bool {
    }
 }
 
-GetScalarOrVectorIntSignedness :: (type_: *Type_Info) -> Signedness {
-   type := UnwindEnum(type_);
-   if (type.type == .INTEGER) {
-      tii := cast(*Type_Info_Integer) type;
-      return ifx tii.signed then .Signed else .Unsigned;
-   } else {
-      // this assertion is because this is currently how i implemented vectors
-      assert(type.type == .STRUCT, "type: %", type.*);
-      tis := cast(*Type_Info_Struct) type;
-      member := tis.members[0].type;
-
-      assert(member.type == .INTEGER);
-      tiiMember := cast(*Type_Info_Integer) member;
-      return ifx tiiMember.signed then .Signed else .Unsigned;
-   }
-}
-
 //
 // since vectors are structs (see the comment in DoCast) checking whether a type is one of the builtin scalars or vectors
 // used to be a long chain of CompareType calls. these describe every builtin scalar and vector so it can be done with a single lookup.
@@ -9287,8 +9110,7 @@ DoCast :: (data: *CompilationData, b: *BuilderType, castTo: *Type_Info, castFrom
    // then neither pointer
    assert(castTo.type != TYPE_INFO_POINTER_TAG && castFrom.type != TYPE_INFO_POINTER_TAG, "castTo: %, castFrom: %, loc: %", TypeName(castTo), TypeName(castFrom), GetLocationString(node));
 
-   // doing vector or scalar cast for integers (floats not yet implemented)
-   // this is a two stage cast:
+   // vector or scalar cast of numbers. if one of them is a float it is a single instruction, integer to integer is a two stage cast:
    //    1. size extend or truncate
    //    2. signedness
    // you have to use OpBitcast for the second stage, and OpXConvert for the first one.
@@ -10674,7 +10496,7 @@ DetermineIfType :: (data: *CompilationData, node: *Code_Node) -> *Type_Info {
       DetermineCodeNodeTypes(data, ci.else_block);
    }
 
-   // this prolly needs to change when i support ifx     - apila, 07/05/26
+   // an if doesnt have a value (ifx is above)
    TableAdd(*data.codeNodeTypes, node, cast(*Type_Info) void);
    return cast(*Type_Info) void;
 }
@@ -11763,14 +11585,12 @@ GetHeaderFromCodeProcedureCall :: (cpc: *Code_Procedure_Call) -> *Code_Procedure
    return header;
 }
 
-// when jblow does the thing in the below comment i need to add #align to vector and matrix types.
-//       - apila, 09/06/26
-
-// jblow said on discord that he will move the alignment field from Code_Struct to Type_Info_Struct. so i can properly implement this function
 // alignment of a type in the target program.
 //
-// for structs the compiler computes the alignment (taking #align into account) but in this version Type_Info_Struct.alignment is -1 for the types a
-// metaprogram sees. Code_Struct.alignment is filled in though, so it is read from the definition of the struct (see structDefinitions).
+// for structs the compiler computes the alignment (taking #align into account), it is in Type_Info_Struct.alignment. but it is still -1 for some structs a metaprogram sees
+// (jai 0.3.003, for example a struct that is a member of another one). Code_Struct.alignment is always filled in, so then it is read from the definition of the struct (see structDefinitions).
+//
+// so #align can be added to the vector and matrix types now. it isnt because it would change the layout of every struct that has one.
 alignof :: (type: *Type_Info) -> s64 {
    if type.type == {
       case .INTEGER;    #through;
@@ -13273,44 +13093,6 @@ GetPointerType :: (type: *Type_Info, storageClass: SpvStorageClass) -> *Type_Inf
    return pointerTypeInfo;
 }
 
-// returns the operations
-FlattenAccessTree :: (cbo: *Code_Binary_Operator) -> [] *Code_Binary_Operator {
-   // treat "accesses" as a capture variable
-   Helper :: (current: *Code_Binary_Operator, accesses: *[..] *Code_Binary_Operator) {
-      assert(current.operator_type == #char "." || // member access and pointer access
-            current.operator_type == .ARRAY_SUBSCRIPT,
-            "operator: %", current.operator_type
-      );
-
-      if (current.left.kind == .BINARY_OPERATOR) {
-         Helper(xx current.left, accesses);
-      }
-
-      array_add(accesses, current);
-   }
-
-   accesses: [..] *Code_Binary_Operator;
-   Helper(cbo, *accesses);
-   return accesses;
-}
-
-// it is not always [0].left because of named modules
-GetBaseNodeInAccessChain :: (accesses: [] *Code_Binary_Operator) -> *Code_Node {
-   for accesses {
-      // could have used CompilationData.codeNodeTypes for consistency but meh.
-      if (it.left.type.type == .TYPE) continue;
-
-      if (it_index == 0) {
-         return xx accesses[0].left;
-      }
-
-      return xx accesses[it_index - 1].right;
-   }
-
-   assert(false, "no base found. start of the chain: %:%", accesses[0].l0, accesses[0].c0);
-   return null;
-}
-
 DoProcedureCallBase :: (baseNode: *Code_Procedure_Call, caller := #scope_caller) #expand {
    assert(baseNode.kind == .PROCEDURE_CALL);
 
@@ -14077,17 +13859,6 @@ EmitAccessChain :: (data: *CompilationData, b: *BuilderType, returnTypeIdentifie
    if (resultType.storageClass == .PhysicalStorageBuffer && IsMatrixOrArrayOfMatrices(resultType.pointerTo)) table_set(*data.matrixPointersWithLayout, resultSSAId, true);
 
    return resultSSAId;
-}
-
-ArrayReverse :: (array: [] $T) {
-   if (array.count <= 1) return;
-
-   for 0..array.count / 2 - 1 {
-      indexFromStart := it;
-      indexFromEnd := array.count - 1 - indexFromStart;
-
-      swap(*array[indexFromStart], *array[indexFromEnd]);
-   }
 }
 
 // the struct a declaration is a member of. null if it is not a member of a struct
@@ -14999,15 +14770,6 @@ structMembers: Table(*Type_Info_Struct, [] Type_Info_Struct_Member);
 // the members that can be accessed. for a vector it is the components (they have the same indices in GetStructMembers) and then its #overlay members: xy, xyz...
 GetMembersAndOverlays :: (tis: *Type_Info_Struct) -> [] Type_Info_Struct_Member {
    return ifx IsNumericVector(tis) then tis.members else GetStructMembers(tis);
-}
-
-MEMBER_DOESNT_EXIST :: -1;
-GetMemberIndex :: (tis: *Type_Info_Struct, memberName: string) -> int {
-   for GetStructMembers(tis) {
-      if (it.name == memberName) return it_index;
-   }
-
-   return MEMBER_DOESNT_EXIST;
 }
 
 GetFloatOpFromOperatorType :: (type: Operator_Type) -> SpvOp {
