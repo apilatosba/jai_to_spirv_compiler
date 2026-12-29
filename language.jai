@@ -612,6 +612,8 @@ ImageOperation :: enum u8 {
 // it is a macro so the heap accesses are the arguments of the intrinsic (the type of an image is decided by how it is used, see accessChainBaseArrayElementTypeIfImageHeap).
 // the indices are u32 like spirv wants them, a signed index has to be cast.
 //
+// the return type cant choose an overload, so the functions that only differ in it have the type of the components at the end of the name: ImageReads32 returns s32x4. without a type it is f32.
+//
 RESOURCE_FUNCTIONS :: ResourceFunction.[
    // each texture variant corresponds to sampling of one single OpTypeImage. the component of gather must be a constant.
    .{ TEXTURE_FLOAT_2D_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2",                           "f32x4", ._2D, .Sample },
@@ -661,7 +663,7 @@ RESOURCE_FUNCTIONS :: ResourceFunction.[
    .{ TEXTURE_SIZE_ARRAY_FUNCTION_NAME,     .[.Image], "lod: s32",                                                  "s32x3", .Array, .Size },
    .{ TEXTURE_LEVELS_ARRAY_FUNCTION_NAME,   .[.Image], "",                                                          "s32",   .Array, .Levels },
 
-   // multisampled 2D: the name of the 2D function + ms. the sample index takes the place of the lod
+   // multisampled 2D: the name of the 2D function + ms (before the type: texelfetchmss32). the sample index takes the place of the lod
    .{ TEXEL_FETCH_MS_FUNCTION_NAME,       .[.Image], "coordinate: s32x2, sample: s32",  "f32x4", .MS, .Fetch },
    .{ TEXEL_FETCH_INT_MS_FUNCTION_NAME,   .[.Image], "coordinate: s32x2, sample: s32",  "s32x4", .MS, .Fetch },
    .{ TEXTURE_SIZE_MS_FUNCTION_NAME,      .[.Image], "",                                "s32x2", .MS, .Size },      // no lod, multisampled images have no mips
@@ -1257,7 +1259,7 @@ IMAGE_HEAP_VARIABLE_NAME                  :: "images";
 SAMPLER_HEAP_VARIABLE_NAME                :: "samplers";
 TEXTURE_FLOAT_2D_FUNCTION_NAME            :: "texture";
 TEXTURE_FLOAT_3D_FUNCTION_NAME            :: "texture3d";
-TEXTURE_INT_2D_FUNCTION_NAME              :: "texturei";
+TEXTURE_INT_2D_FUNCTION_NAME              :: "textures32";
 TEXTURE_FLOAT_2D_LOD_FUNCTION_NAME        :: "texturelod";
 IMAGE_WRITE_FUNCTION_NAME                 :: "ImageWrite";
 TEXTURE_BIAS_FUNCTION_NAME                :: "texturebias";
@@ -1266,7 +1268,7 @@ TEXTURE_GATHER_FUNCTION_NAME              :: "texturegather";
 TEXTURE_CMP_FUNCTION_NAME                 :: "texturecmp";
 TEXTURE_CMP_LOD_FUNCTION_NAME             :: "texturecmplod";
 TEXEL_FETCH_FUNCTION_NAME                 :: "texelfetch";
-TEXEL_FETCH_INT_FUNCTION_NAME             :: "texelfetchi";
+TEXEL_FETCH_INT_FUNCTION_NAME             :: "texelfetchs32";
 TEXTURE_SIZE_FUNCTION_NAME                :: "texturesize";
 TEXTURE_LEVELS_FUNCTION_NAME              :: "texturelevels";
 TEXTURE_LOD_3D_FUNCTION_NAME              :: "texturelod3d";
@@ -1295,12 +1297,12 @@ TEXEL_FETCH_ARRAY_FUNCTION_NAME           :: "texelfetcharray";
 TEXTURE_SIZE_ARRAY_FUNCTION_NAME          :: "texturesizearray";
 TEXTURE_LEVELS_ARRAY_FUNCTION_NAME        :: "texturelevelsarray";
 TEXEL_FETCH_MS_FUNCTION_NAME              :: "texelfetchms";
-TEXEL_FETCH_INT_MS_FUNCTION_NAME          :: "texelfetchims";
+TEXEL_FETCH_INT_MS_FUNCTION_NAME          :: "texelfetchmss32";
 TEXTURE_SIZE_MS_FUNCTION_NAME             :: "texturesizems";
 TEXTURE_SAMPLES_MS_FUNCTION_NAME          :: "texturesamplesms";
 IMAGE_READ_FUNCTION_NAME                  :: "ImageRead";
-IMAGE_READ_INT_FUNCTION_NAME              :: "ImageReadi";
-IMAGE_READ_UINT_FUNCTION_NAME             :: "ImageReadu";
+IMAGE_READ_INT_FUNCTION_NAME              :: "ImageReads32";
+IMAGE_READ_UINT_FUNCTION_NAME             :: "ImageReadu32";
 IMAGE_SIZE_FUNCTION_NAME                  :: "ImageSize";
 COMPUTE_PIPELINE_PUSH_DATA_VARIABLE_NAME  :: "__compute_push_data__";
 TRACE_RAY_FUNCTION_NAME                   :: "TraceRay";
@@ -1326,9 +1328,9 @@ ATOMIC_XOR_FUNCTION_NAME                  :: "AtomicXor";
 ATOMIC_EXCHANGE_FUNCTION_NAME             :: "AtomicExchange";
 ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME     :: "AtomicCompareExchange";
 IMAGE_ATOMIC_LOAD_FUNCTION_NAME           :: "ImageAtomicLoad";
-IMAGE_ATOMIC_LOAD_INT_FUNCTION_NAME       :: "ImageAtomicLoadi";
-IMAGE_ATOMIC_LOAD_UINT_FUNCTION_NAME      :: "ImageAtomicLoadu";
-IMAGE_ATOMIC_LOAD_INT64_FUNCTION_NAME     :: "ImageAtomicLoadi64";
+IMAGE_ATOMIC_LOAD_INT_FUNCTION_NAME       :: "ImageAtomicLoads32";
+IMAGE_ATOMIC_LOAD_UINT_FUNCTION_NAME      :: "ImageAtomicLoadu32";
+IMAGE_ATOMIC_LOAD_INT64_FUNCTION_NAME     :: "ImageAtomicLoads64";
 IMAGE_ATOMIC_LOAD_UINT64_FUNCTION_NAME    :: "ImageAtomicLoadu64";
 IMAGE_ATOMIC_STORE_FUNCTION_NAME          :: "ImageAtomicStore";
 IMAGE_ATOMIC_ADD_FUNCTION_NAME            :: "ImageAtomicAdd";

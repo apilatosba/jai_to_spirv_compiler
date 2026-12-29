@@ -2725,7 +2725,7 @@ TestFragmentTextureIndices :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x
    using spirvIntrinsics;
    a := texture(data.u, data.u + 1, v.uv);
    b := texturelod(cast(u32) data.i, data.u, v.uv, data.f);
-   c := texturei(data.u, 0, v.uv);
+   c := textures32(data.u, 0, v.uv);
    d := texture(images[data.i], samplers[data.u], v.uv);
    return a + b + d + f32x4.{ xx c.x, 0, 0, 0 };
 } @fragment
@@ -3288,7 +3288,7 @@ TestTextureLodLiteral :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
 
 TestTextureInt :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
    using spirvIntrinsics;
-   c := texturei(images[data.i], samplers[data.u], v.uv);
+   c := textures32(images[data.i], samplers[data.u], v.uv);
    return f32x4.{ 0, 0, 0, cast(f32) c.w };
 } @fragment
 
@@ -5127,7 +5127,7 @@ TestTextureFunctions :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32
    c.x += texturecmp(images[data.depth], samplers[data.sampler], v.uv, 0.5) + texturecmplod(images[data.depth], samplers[data.sampler], v.uv, 0.5, 0);
    c += texelfetch(images[data.image], .{ 1, 2 }, 0);
    data.size = texturesize(images[data.image], 0) + ImageSize(images[data.storage]);
-   data.count = texturelevels(images[data.image]) + texelfetchi(images[data.image], data.size, 1).x;
+   data.count = texturelevels(images[data.image]) + texelfetchs32(images[data.image], data.size, 1).x;
    c += ImageRead(images[data.storage], data.size);
    return c;
 } @fragment
@@ -5143,7 +5143,7 @@ TestTextureIndexFunctions :: (v: TestOut, p: TestPrim, data: *TestTextureData) -
    c.x += texturecmp(cast(u32) data.depth, sampler, v.uv, 0.5) + texturecmplod(cast(u32) data.depth, sampler, v.uv, 0.5, 0);
    c += texelfetch(image, .{ 1, 2 }, 0);
    data.size = texturesize(image, 0) + ImageSize(cast(u32) data.storage);
-   data.count = texturelevels(image) + texelfetchi(image, data.size, 1).x;
+   data.count = texturelevels(image) + texelfetchs32(image, data.size, 1).x;
    c += ImageRead(cast(u32) data.storage, data.size);
    return c;
 } @fragment
@@ -5201,7 +5201,7 @@ TestTexelFetchMultisampled :: (data: *TestTextureData) {
    c := f32x4.{};
    for 0..3  c += texelfetchms(images[data.image], coordinate, xx it);
    c += texelfetchms(cast(u32) data.image, coordinate, data.count);   // the index in the heap
-   data.count = texelfetchims(images[data.depth], coordinate, 2).x;
+   data.count = texelfetchmss32(images[data.depth], coordinate, 2).x;
    data.size = texturesizems(images[data.image]) + texturesizems(cast(u32) data.depth);
    data.count += texturesamplesms(images[data.image]) + texturesamplesms(cast(u32) data.depth);
    data.f = c.x;
@@ -5217,12 +5217,12 @@ TestStorageImageOffsetReadWrite :: (data: *TestTextureData) {
 TestStorageImageIntegers :: (data: *TestTextureData) {
    using spirvIntrinsics;
    coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
-   signed := ImageReadi(images[data.storage], coordinate);
+   signed := ImageReads32(images[data.storage], coordinate);
    ImageWrite(images[data.storage], coordinate, signed - 1);
-   unsigned := ImageReadu(cast(u32) data.image, coordinate);
+   unsigned := ImageReadu32(cast(u32) data.image, coordinate);
    ImageWrite(cast(u32) data.image, coordinate, unsigned + 1);
    ImageWrite(images[data.image], coordinate, u32x4.{ 1, 0, 0, 0 });
-   data.count = signed.x + ImageReadi(cast(u32) data.storage, coordinate).y + cast(s32) ImageReadu(images[data.image], coordinate).z;
+   data.count = signed.x + ImageReads32(cast(u32) data.storage, coordinate).y + cast(s32) ImageReadu32(images[data.image], coordinate).z;
 } @compute @8_8
 
 TestImageAtomicsData :: struct {
@@ -5254,7 +5254,7 @@ TestImageAtomics :: (data: *TestImageAtomicsData) {
    s += ImageAtomicXor(images[data.signed], coordinate, s);
    s += ImageAtomicExchange(images[data.signed], coordinate, s);
    s += ImageAtomicCompareExchange(images[data.signed], coordinate, s, s + 1);
-   data.s = s + ImageAtomicLoadi(images[data.signed], coordinate);
+   data.s = s + ImageAtomicLoads32(images[data.signed], coordinate);
 
    u := data.u;
    ImageAtomicStore(data.unsigned, coordinate, u);
@@ -5267,22 +5267,22 @@ TestImageAtomics :: (data: *TestImageAtomicsData) {
    u += ImageAtomicXor(data.unsigned, coordinate, u);
    u += ImageAtomicExchange(data.unsigned, coordinate, u);
    u += ImageAtomicCompareExchange(data.unsigned, coordinate, u, u + 1);
-   data.u = u + ImageAtomicLoadu(data.unsigned, coordinate);
+   data.u = u + ImageAtomicLoadu32(data.unsigned, coordinate);
 } @compute @8_8
 
 // the semantics, by the heap and by the index. the same image is read without an atomic too, it is another OpTypeImage
 TestImageAtomicSemantics :: (data: *TestImageAtomicsData) {
    using spirvIntrinsics;
    coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
-   data.u  = ImageAtomicLoadu(images[data.unsigned], coordinate, .Acquire);
-   data.u += ImageAtomicLoadu(data.unsigned, coordinate, .Acquire);
+   data.u  = ImageAtomicLoadu32(images[data.unsigned], coordinate, .Acquire);
+   data.u += ImageAtomicLoadu32(data.unsigned, coordinate, .Acquire);
    data.u += ImageAtomicAdd(images[data.unsigned], coordinate, data.u, .AcquireRelease);
    data.u += ImageAtomicAdd(data.unsigned, coordinate, data.u, semantics = MemorySemantics.AcquireRelease);
    data.u += ImageAtomicCompareExchange(images[data.unsigned], coordinate, data.u, (0).(u32), .AcquireRelease);
    data.u += ImageAtomicCompareExchange(data.unsigned, coordinate, data.u, (0).(u32), .Release);
    ImageAtomicStore(images[data.unsigned], coordinate, data.u, .Release);
    ImageAtomicStore(data.unsigned, coordinate, data.u, .Release);
-   data.u += ImageReadu(data.unsigned, coordinate).x;
+   data.u += ImageReadu32(data.unsigned, coordinate).x;
 } @compute @8_8
 
 // Int64ImageEXT
@@ -5300,7 +5300,7 @@ TestImageAtomics64 :: (data: *TestImageAtomicsData) {
    s += ImageAtomicXor(images[data.signed64], coordinate, s);
    s += ImageAtomicExchange(images[data.signed64], coordinate, s);
    s += ImageAtomicCompareExchange(images[data.signed64], coordinate, s, s + 1);
-   data.s64_ = s + ImageAtomicLoadi64(images[data.signed64], coordinate);
+   data.s64_ = s + ImageAtomicLoads64(images[data.signed64], coordinate);
 
    u := data.u64_;
    ImageAtomicStore(data.unsigned64, coordinate, u);

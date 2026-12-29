@@ -1,5 +1,5 @@
 //
-// ImageRead, ImageReadi, ImageReadu and ImageWrite.
+// ImageRead, ImageReads32, ImageReadu32 and ImageWrite.
 // stage 0 writes a value to a texel for each invocation. stage 1 reads the texel of another invocation and writes what it read, changed, to a second place.
 // stage 2 checks the second place: every invocation its own texel, and then the first one the components of one texel, so a failure says what is wrong.
 //
@@ -54,11 +54,11 @@ Images_Int :: (data: *ImageTestData) {
 
    if data.stage == {
       case 0;  ImageWrite(images[IMAGE_R32G32B32A32_SINT], Texel(id, 0), Int(id));
-      case 1;  ImageWrite(images[IMAGE_R32G32B32A32_SINT], Texel(id, 1), -ImageReadi(images[IMAGE_R32G32B32A32_SINT], Texel(LAST - id, 0)));
+      case 1;  ImageWrite(images[IMAGE_R32G32B32A32_SINT], Texel(id, 1), -ImageReads32(images[IMAGE_R32G32B32A32_SINT], Texel(LAST - id, 0)));
       case 2;
-         ExpectAll(data, all(ImageReadi(images[IMAGE_R32G32B32A32_SINT], Texel(id, 1)) == -Int(LAST - id)));
+         ExpectAll(data, all(ImageReads32(images[IMAGE_R32G32B32A32_SINT], Texel(id, 1)) == -Int(LAST - id)));
          if (id != 0) return;
-         texel := ImageReadi(images[IMAGE_R32G32B32A32_SINT], Texel(LAST - 3, 1)); // -Int(3)
+         texel := ImageReads32(images[IMAGE_R32G32B32A32_SINT], Texel(LAST - 3, 1)); // -Int(3)
          Expect(data, texel.x, -3);
          Expect(data, texel.y, 3);
          Expect(data, texel.z, -2147483644);
@@ -73,11 +73,11 @@ Images_Uint :: (data: *ImageTestData) {
 
    if data.stage == {
       case 0;  ImageWrite(IMAGE_R32G32B32A32_UINT, Texel(id, 0), Uint(id));
-      case 1;  ImageWrite(IMAGE_R32G32B32A32_UINT, Texel(id, 1), ImageReadu(IMAGE_R32G32B32A32_UINT, Texel(LAST - id, 0)) + 1);
+      case 1;  ImageWrite(IMAGE_R32G32B32A32_UINT, Texel(id, 1), ImageReadu32(IMAGE_R32G32B32A32_UINT, Texel(LAST - id, 0)) + 1);
       case 2;
-         ExpectAll(data, all(ImageReadu(IMAGE_R32G32B32A32_UINT, Texel(id, 1)) == Uint(LAST - id) + 1));
+         ExpectAll(data, all(ImageReadu32(IMAGE_R32G32B32A32_UINT, Texel(id, 1)) == Uint(LAST - id) + 1));
          if (id != 0) return;
-         texel := ImageReadu(IMAGE_R32G32B32A32_UINT, Texel(LAST - 63, 1)); // Uint(63) + 1
+         texel := ImageReadu32(IMAGE_R32G32B32A32_UINT, Texel(LAST - 63, 1)); // Uint(63) + 1
          Expect(data, texel.x, 64);
          Expect(data, texel.y, 4294967233);
          Expect(data, texel.z, 4227858433);
@@ -112,9 +112,9 @@ Images_OneComponent :: (data: *ImageTestData) {
 
       case 2;
          right := all(ImageRead(IMAGE_R32_SFLOAT, Texel(id, 0)) == f32x4.{ Float(id).x, 0, 0, 1 });
-         right &&= ImageAtomicLoadi(IMAGE_R32_SINT, Texel(id, 0)) == id - 5;
-         right &&= all(ImageReadi(IMAGE_R32_SINT, Texel(id, 0)) == s32x4.{ id - 5, 0, 0, 1 });
-         right &&= all(ImageReadu(IMAGE_R32_UINT, Texel(id, 0)) == u32x4.{ cast(u32) id + 7, 0, 0, 1 });
+         right &&= ImageAtomicLoads32(IMAGE_R32_SINT, Texel(id, 0)) == id - 5;
+         right &&= all(ImageReads32(IMAGE_R32_SINT, Texel(id, 0)) == s32x4.{ id - 5, 0, 0, 1 });
+         right &&= all(ImageReadu32(IMAGE_R32_UINT, Texel(id, 0)) == u32x4.{ cast(u32) id + 7, 0, 0, 1 });
          ExpectAll(data, right);
    }
 } @imagetest

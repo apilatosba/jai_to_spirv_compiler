@@ -45,9 +45,9 @@ ImageAtomics :: (data: *ImageTestData, image: u32, one: $T) {
 
          r: [12] T;
          for texel: 0..11 {
-            #if T == s32  r[texel] = ImageAtomicLoadi(image,   s32x2.{ xx texel, 0 });
-            #if T == u32  r[texel] = ImageAtomicLoadu(image,   s32x2.{ xx texel, 0 });
-            #if T == s64  r[texel] = ImageAtomicLoadi64(image, s32x2.{ xx texel, 0 });
+            #if T == s32  r[texel] = ImageAtomicLoads32(image, s32x2.{ xx texel, 0 });
+            #if T == u32  r[texel] = ImageAtomicLoadu32(image, s32x2.{ xx texel, 0 });
+            #if T == s64  r[texel] = ImageAtomicLoads64(image, s32x2.{ xx texel, 0 });
             #if T == u64  r[texel] = ImageAtomicLoadu64(image, s32x2.{ xx texel, 0 });
          }
 
@@ -123,8 +123,8 @@ ImageAtomics_FloatAddMinMax :: (data: *ImageTestData) {
 
 ImageAtomics_LoadRelease :: (data: *ImageTestData) {
    using spirvIntrinsics;
-   data.count = ImageAtomicLoadi(images[IMAGE_R32_SINT], .{ 0, 0 }, .Release);
-} @compileerror @"ImageAtomicLoadi cant be Release (a load cant release)"
+   data.count = ImageAtomicLoads32(images[IMAGE_R32_SINT], .{ 0, 0 }, .Release);
+} @compileerror @"ImageAtomicLoads32 cant be Release (a load cant release)"
 
 ImageAtomics_StoreAcquire :: (data: *ImageTestData) {
    using spirvIntrinsics;
