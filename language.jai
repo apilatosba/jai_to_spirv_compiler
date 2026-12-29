@@ -842,7 +842,7 @@ ExpandSignature :: (signature: string, type: string) -> header: string, returnTy
 }
 
 //
-// the math intrinsics have the names of hlsl. each is a GLSL.std.450 instruction or a spirv instruction.
+// the math intrinsics have the names of hlsl, the bit functions (BitCount, BitFieldExtract...) the names of spirv. each is a GLSL.std.450 instruction or a spirv instruction.
 // the overloads are declared from the signatures. in a signature T is replaced by each of the types, C by the component type of T and M by the vector type of the matrix T.
 // U, S and F are T with u32, s32 and f32 components, B is T with bool components.
 //
@@ -953,11 +953,17 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "asint",        .[.{ "(x: T) -> S", FLOATS }, .{ "(x: T) -> S", UNSIGNED_INTEGERS }],          .Bad, .Bad, .Bad, .Bitcast, false },
    .{ "asfloat",      .[.{ "(x: T) -> F", SIGNED_INTEGERS }, .{ "(x: T) -> F", UNSIGNED_INTEGERS }], .Bad, .Bad, .Bad, .Bitcast, false },
 
-   // the bits of an integer. firstbithigh and firstbitlow are -1 if no bit is set
-   .{ "countbits",    .[.{ "(x: T) -> T", INTEGERS }], .Bad, .Bad,      .Bad,      .BitCount,   false },
-   .{ "reversebits",  .[.{ "(x: T) -> T", INTEGERS }], .Bad, .Bad,      .Bad,      .BitReverse, false },
-   .{ "firstbithigh", .[.{ "(x: T) -> T", INTEGERS }], .Bad, .FindSMsb, .FindUMsb, .Nop,        false },
-   .{ "firstbitlow",  .[.{ "(x: T) -> T", INTEGERS }], .Bad, .FindILsb, .FindILsb, .Nop,        false },
+   // the bits of an integer. FindMSB and FindLSB are -1 if no bit is set
+   .{ "BitCount",   .[.{ "(x: T) -> T", INTEGERS }], .Bad, .Bad,      .Bad,      .BitCount,   false },
+   .{ "BitReverse", .[.{ "(x: T) -> T", INTEGERS }], .Bad, .Bad,      .Bad,      .BitReverse, false },
+   .{ "FindMSB",    .[.{ "(x: T) -> T", INTEGERS }], .Bad, .FindSMsb, .FindUMsb, .Nop,        false },
+   .{ "FindLSB",    .[.{ "(x: T) -> T", INTEGERS }], .Bad, .FindILsb, .FindILsb, .Nop,        false },
+
+   // the bits [offset, offset + count) of an integer. offset + count can not be more than 32.
+   // BitFieldExtract(x, 8, 4) is (x >> 8) & 0xF, but of a signed integer the highest bit of the field is the sign (it is OpBitFieldUExtract for u32).
+   // BitFieldInsert(x, value, 8, 4) is x with these bits replaced by the low 4 bits of value.
+   .{ "BitFieldExtract", .[.{ "(x: T, offset: s32, count: s32) -> T", INTEGERS }],           .Bad, .Bad, .Bad, .BitFieldSExtract, false },
+   .{ "BitFieldInsert",  .[.{ "(x: T, value: T, offset: s32, count: s32) -> T", INTEGERS }], .Bad, .Bad, .Bad, .BitFieldInsert,   false },
 
    // packing: two or four small floats in a u32 (half floats, or normalized to 8 or 16 bits)
    .{ "packhalf2x16",    .[.{ "(v: f32x2) -> u32", .["f32x2"] }], .Bad,             .Bad, .PackHalf2x16,  .Nop, false },

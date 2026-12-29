@@ -5038,11 +5038,15 @@ TestHlslIntrinsics :: (data: *TestIntrinsicData) {
 // the bits of integers, bitcasts and packing
 TestBitIntrinsics :: (data: *TestIntrinsicData) {
    using spirvIntrinsics;
-   data.u = asuint(data.f) + asuint(data.i) + countbits(data.u) + reversebits(data.u) + firstbitlow(data.u) + firstbithigh(data.u);
-   data.i = asint(data.f) + asint(data.u) + firstbithigh(data.i) + firstbitlow(data.i) + countbits(data.i) + reversebits(data.i);
+   data.u = asuint(data.f) + asuint(data.i) + BitCount(data.u) + BitReverse(data.u) + FindLSB(data.u) + FindMSB(data.u);
+   data.i = asint(data.f) + asint(data.u) + FindMSB(data.i) + FindLSB(data.i) + BitCount(data.i) + BitReverse(data.i);
    data.f = asfloat(data.u) + asfloat(data.i);
-   data.uv = asuint(data.v2) + countbits(data.uv);
-   data.iv = asint(data.v3) + firstbithigh(data.iv);
+   data.uv = asuint(data.v2) + BitCount(data.uv);
+   data.iv = asint(data.v3) + FindMSB(data.iv);
+   data.u += BitFieldExtract(data.u, 8, 4) + BitFieldInsert(data.u, 3, data.i, 2);
+   data.i += BitFieldExtract(data.i, 8, 4) + BitFieldInsert(data.i, -3, data.i, 2);
+   data.uv = BitFieldExtract(data.uv, 4, data.i) + BitFieldInsert(data.uv, data.uv, 16, 16);
+   data.iv = BitFieldExtract(data.iv, 4, data.i) + BitFieldInsert(data.iv, data.iv, 16, 16);
    data.v4 = unpackunorm4x8(packunorm4x8(data.v4)) + unpacksnorm4x8(packsnorm4x8(data.v4));
    data.v2 = unpackhalf2x16(packhalf2x16(data.v2)) + unpackunorm2x16(packunorm2x16(data.v2)) + unpacksnorm2x16(packsnorm2x16(data.v2));
 } @compute @1

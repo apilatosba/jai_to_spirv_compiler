@@ -716,6 +716,8 @@ GenerateMathIntrinsic :: (data: *CompilationData, intrinsic: *MathIntrinsic, cpc
          if (!leftIsMatrix && rightIsMatrix) op = .VectorTimesMatrix;
       }
 
+      if (op == .BitFieldSExtract && resultInfo.kind == .Unsigned) op = .BitFieldUExtract;
+
       isFineOrCoarse := op == .DPdxFine || op == .DPdyFine || op == .FwidthFine || op == .DPdxCoarse || op == .DPdyCoarse || op == .FwidthCoarse;
       if (isFineOrCoarse) RequireCapability(data, .DerivativeControl);
 
@@ -4632,6 +4634,9 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       case .GroupNonUniformShuffleUp; #through;
       case .GroupNonUniformShuffleDown; #through;
       case .UntypedImageTexelPointerEXT; #through;
+      case .BitFieldInsert; #through;
+      case .BitFieldSExtract; #through;
+      case .BitFieldUExtract; #through;
       case .BitReverse; {
          array_add(b, OpWordCount(op, operands.count));
          for operands  array_add(b, OperandWord(it));

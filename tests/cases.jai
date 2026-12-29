@@ -20,6 +20,7 @@
 #load "cases/vector_comparisons.jai";
 #load "cases/images.jai";
 #load "cases/image_atomics.jai";
+#load "cases/bit_fields.jai";
 
 Basics :: (data: *TestData) {
    sum: s32 = 0;

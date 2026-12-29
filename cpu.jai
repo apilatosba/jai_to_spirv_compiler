@@ -198,10 +198,12 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
       case "asint";        #through;
       case "asfloat";      return Componentwise("(cast(*$R) *x).*");
 
-      case "countbits";    return Componentwise("CpuBitCount(cast,no_check(u32) x)");
-      case "reversebits";  return Componentwise("CpuBitReverse(cast,no_check(u32) x)");
-      case "firstbithigh"; return Componentwise("CpuFindMsb(x)");
-      case "firstbitlow";  return Componentwise("CpuFindLsb(cast,no_check(u32) x)");
+      case "BitCount";        return Componentwise("CpuBitCount(cast,no_check(u32) x)");
+      case "BitReverse";      return Componentwise("CpuBitReverse(cast,no_check(u32) x)");
+      case "FindMSB";         return Componentwise("CpuFindMSB(x)");
+      case "FindLSB";         return Componentwise("CpuFindLSB(cast,no_check(u32) x)");
+      case "BitFieldExtract"; return Componentwise("CpuBitFieldExtract(x, offset, count)");
+      case "BitFieldInsert";  return Componentwise("CpuBitFieldInsert(cast,no_check(u32) x, cast,no_check(u32) value, offset, count)");
 
       case "dot";          return tprint("return %;", Sum("a.% * b.%"));
       case "cross";        return "return .{ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };";
@@ -337,22 +339,47 @@ CpuBitReverse :: (x: u32) -> u32 {
 }
 
 // the index of the lowest bit that is set, -1 if none
-CpuFindLsb :: (x: u32) -> s32 {
+CpuFindLSB :: (x: u32) -> s32 {
    for 0..31  if (x & (cast(u32) 1 << it)) return cast(s32) it;
    return -1;
 }
 
 // the index of the highest bit that is set, -1 if none
-CpuFindMsb :: (x: u32) -> s32 {
+CpuFindMSB :: (x: u32) -> s32 {
    for < 0..31  if (x & (cast(u32) 1 << it)) return cast(s32) it;
    return -1;
 }
 
 // for a negative number the highest bit that is not set, -1 if x is 0 or -1
-CpuFindMsb :: (x: s32) -> s32 {
+CpuFindMSB :: (x: s32) -> s32 {
    bits := cast,no_check(u32) x;
    if (x < 0) bits = ~bits;
-   return CpuFindMsb(bits);
+   return CpuFindMSB(bits);
+}
+
+// the lowest count bits are set
+CpuBitFieldMask :: (count: s32) -> u32 {
+   if (count == 32) return 0xFFFF_FFFF;
+   return (cast(u32) 1 << count) - 1;
+}
+
+CpuBitFieldExtract :: (x: u32, offset: s32, count: s32) -> u32 {
+   if (count == 0) return 0;
+   return (x >> offset) & CpuBitFieldMask(count);
+}
+
+// the highest bit of the field is the sign
+CpuBitFieldExtract :: (x: s32, offset: s32, count: s32) -> s32 {
+   if (count == 0) return 0;
+   field := CpuBitFieldExtract(cast,no_check(u32) x, offset, count);
+   if (field & (cast(u32) 1 << (count - 1))) field |= ~CpuBitFieldMask(count);
+   return cast,no_check(s32) field;
+}
+
+CpuBitFieldInsert :: (x: u32, value: u32, offset: s32, count: s32) -> u32 {
+   if (count == 0) return x;
+   mask := CpuBitFieldMask(count) << offset;
+   return (x & ~mask) | ((value << offset) & mask);
 }
 
 // the matrices are n * n floats. the determinant and the inverse dont care if the floats are by column or by row (the result is in the same order).
