@@ -809,7 +809,7 @@ BUILTIN_VARIABLES :: BuiltinVariable.[
    .{ "fragcoord",            "f32x4",    .FragCoord,                .Fragment, .Input },
    .{ "frontfacing",          "bool",     .FrontFacing,              .Fragment, .Input },
    .{ "sampleid",             "s32",      .SampleId,                 .Fragment, .Input }, // SampleRateShading
-   .{ "helperinvocation",     "bool",     .HelperInvocation,         .Fragment, .Input },
+   .{ "helperinvocation",     "bool",     .HelperInvocation,         .Fragment, .Input }, // also true after discard()
    .{ "subgroupsize",         "u32",      .SubgroupSize,             ALL_SHADER_STAGES, .Input },
    .{ "subgroupinvocationid", "u32",      .SubgroupLocalInvocationId, ALL_SHADER_STAGES, .Input },
    .{ "numsubgroups",         "u32",      .NumSubgroups,             .Task | .Mesh | .Compute, .Input },

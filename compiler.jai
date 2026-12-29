@@ -2673,6 +2673,10 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
       if (type == .Fragment && BUILTIN_VARIABLES[it].storageClass == .Input && IsIntScalarOrVector(builtinType)) {
          WriteSingleInstruction(*b, .Decorate, GetSSAId(*data, builtinVariableIdentifiers[it]), SpvDecoration.Flat);
       }
+
+      if (IsVolatileBuiltin(BUILTIN_VARIABLES[it].builtIn, type)) {
+         WriteSingleInstruction(*b, .Decorate, GetSSAId(*data, builtinVariableIdentifiers[it]), SpvDecoration.Volatile);
+      }
    }
 
    WriteSingleInstruction(
@@ -9068,6 +9072,26 @@ GetUsedBuiltinVariables :: (data: *CompilationData) -> [..] int {
       if (table_contains(*data.identifierToSSAId, it)) array_add(*result, it_index);
    }
    return result;
+}
+
+// the builtins that can change while the shader runs. without Volatile a read can still give the value from the start of the shader.
+// for the ray tracing ones vulkan requires it (VUID-StandaloneSpirv-VulkanMemoryModel-04678), spirv-val doesnt check this.
+IsVolatileBuiltin :: (builtIn: SpvBuiltIn, shaderType: ShaderType) -> bool {
+   if builtIn == {
+      // discard() makes the invocation a helper
+      case .HelperInvocation;
+         return shaderType == .Fragment;
+
+      // ReportIntersection makes it the t of the hit
+      case .RayTmaxKHR;
+         return shaderType == .Rint;
+
+      // the invocation can continue in another subgroup after a call (TraceRay...)
+      case .SubgroupSize; #through;
+      case .SubgroupLocalInvocationId;
+         return shaderType == .Rgen || shaderType == .Rchit || shaderType == .Rmiss || shaderType == .Rint || shaderType == .Rcall;
+   }
+   return false;
 }
 
 IsMatrixType :: (type: *Type_Info) -> bool {

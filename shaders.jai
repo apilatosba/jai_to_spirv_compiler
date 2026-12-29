@@ -2849,6 +2849,21 @@ TestRgenExecuteCallable :: (data: *TestRgenData) {
    data.values[0] = callable.value;
 } @rgen
 
+// these are Volatile in the ray tracing shaders (except any hit), the invocation can be in another subgroup after TraceRay
+TestRgenSubgroupBuiltins :: (data: *TestRgenData) {
+   using spirvIntrinsics;
+   payload: TestRayPayload; @payload
+   before := subgroupinvocationid;
+   TraceRay(data.tlas, .Opaque, 0xFF, 0, 0, 0, f32x3.{ 0, 0, 0 }, 0.001, f32x3.{ 0, 0, 1 }, 1000, *payload);
+   data.values[0] = cast(f32) (subgroupinvocationid - before + subgroupsize);
+} @rgen
+
+TestRchitSubgroupBuiltins :: (data: *TestRgenData) { using spirvIntrinsics; data.values[0] = cast(f32) (subgroupinvocationid + subgroupsize) + raytmax; } @rchit
+TestRmissSubgroupBuiltins :: (data: *TestRgenData) { using spirvIntrinsics; data.values[0] = cast(f32) (subgroupinvocationid + subgroupsize) + raytmax; } @rmiss
+TestRahitSubgroupBuiltins :: (data: *TestRgenData) { using spirvIntrinsics; data.values[0] = cast(f32) (subgroupinvocationid + subgroupsize) + raytmax; } @rahit
+TestRintSubgroupBuiltins  :: (data: *TestRgenData) { using spirvIntrinsics; data.values[0] = cast(f32) (subgroupinvocationid + subgroupsize) + raytmax; } @rint
+TestRcallSubgroupBuiltins :: (data: *TestRgenData) { using spirvIntrinsics; data.values[0] = cast(f32) (subgroupinvocationid + subgroupsize); } @rcall
+
 TestRcall :: (data: *TestRgenData) {
    using spirvIntrinsics;
    incoming: TestCallableData; @callabledatain
@@ -5088,7 +5103,7 @@ TestFragmentDiscardAndBuiltins :: (v: TestOut, p: TestPrim, data: *TestData) -> 
    c := f32x4.{ v.uv.x, v.uv.y, 0, 1 };
    if c.w < data.f  discard();
    if !frontfacing  c.x = 1;
-   if helperinvocation  c.y = 0;
+   if helperinvocation  c.y = 0; // Volatile, so it is true after the discard()
    c.z = fragcoord.x + cast(f32) sampleid;
    return c;
 } @fragment
