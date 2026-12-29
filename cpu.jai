@@ -11,8 +11,10 @@
 
 VECTOR_COMPONENT_NAMES :: string.["x", "y", "z", "w"];
 
-// f32x3 is 3 components of f32. a scalar (or a matrix) is 1 component of itself
+// f32x3 is 3 components of f32, bool3 is 3 of bool. a scalar (or a matrix) is 1 component of itself
 VectorShape :: (type: string) -> component: string, count: int {
+   if (begins_with(type, "bool") && type != "bool") return "bool", cast(int) (type[type.count - 1] - #char "0");
+
    index := find_index_from_left(type, "x");
    if (index == -1 || begins_with(type, "mat")) return type, 1;
    return slice(type, 0, index), cast(int) (type[type.count - 1] - #char "0");
@@ -173,8 +175,18 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
       case "fwidth";       return Componentwise("0");
 
       // the exponent bits are all set. infinity has no mantissa bits, nan has some
-      case "isnan";        return "return ((cast(*u32) *x).* & 0x7fff_ffff) > 0x7f80_0000;";
-      case "isinf";        return "return ((cast(*u32) *x).* & 0x7fff_ffff) == 0x7f80_0000;";
+      case "isnan";        return Componentwise("((cast(*u32) *x).* & 0x7fff_ffff) > 0x7f80_0000");
+      case "isinf";        return Componentwise("((cast(*u32) *x).* & 0x7fff_ffff) == 0x7f80_0000");
+
+      // "x.x || x.y..."
+      case "any"; #through;
+      case "all"; {
+         _, count := VectorShape(parameters[0].type);
+         terms: [..] string;
+         terms.allocator = temp;
+         for 0..count - 1  array_add(*terms, tprint("x.%", VECTOR_COMPONENT_NAMES[it]));
+         return tprint("return %;", join(..terms, ifx name == "any" then " || " else " && "));
+      }
 
       case "asuint";       #through;
       case "asint";        #through;

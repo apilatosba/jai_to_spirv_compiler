@@ -161,6 +161,7 @@ operator *  :: (a: mat4, b: mat4)   -> mat4  { return SpirvIntrinsics.mul(a, b);
 
 // arithmetic on vectors. jai typechecks the shader with these, the backend generates the instructions from the operator node itself. their bodies are the cpu implementations (see cpu.jai).
 // a scalar operand is broadcast to a vector (vector + scalar is vector + .{ scalar, scalar, ... }), see DoBinaryArithmetic.
+// a comparison compares each component, == and != too. the result is a vector of bools: if any(v > 1), if all(a == b)
 #insert #run -> string {
    builder: String_Builder;
 
@@ -178,18 +179,27 @@ operator *  :: (a: mat4, b: mat4)   -> mat4  { return SpirvIntrinsics.mul(a, b);
       .{ "f64x2", "f64", false, true  }, .{ "f64x3", "f64", false, true  }, .{ "f64x4", "f64", false, true  },
    ];
 
+   DeclareOperator :: (builder: *String_Builder, op: string, vector: string, scalar: string, returnType: string) {
+      print_to_builder(builder, "operator % :: (a: %, b: %) -> % { % }\n", op, vector, vector, returnType, VectorOperatorBody(op, vector, true,  true));
+      print_to_builder(builder, "operator % :: (a: %, b: %) -> % { % }\n", op, vector, scalar, returnType, VectorOperatorBody(op, vector, true,  false));
+      print_to_builder(builder, "operator % :: (a: %, b: %) -> % { % }\n", op, scalar, vector, returnType, VectorOperatorBody(op, vector, false, true));
+   }
+
    for v: VECTORS {
       INT_OPERATORS   :: string.["+", "-", "*", "/", "%", "&", "|", "^"];
       FLOAT_OPERATORS :: string.["+", "-", "*", "/", "%"];
       operators: [] string = FLOAT_OPERATORS;
       if (v.isInt) operators = INT_OPERATORS;
-      for op: operators {
-         print_to_builder(*builder, "operator % :: (a: %, b: %) -> % { % }\n", op, v.name, v.name,   v.name, VectorOperatorBody(op, v.name, true,  true));
-         print_to_builder(*builder, "operator % :: (a: %, b: %) -> % { % }\n", op, v.name, v.scalar, v.name, VectorOperatorBody(op, v.name, true,  false));
-         print_to_builder(*builder, "operator % :: (a: %, b: %) -> % { % }\n", op, v.scalar, v.name, v.name, VectorOperatorBody(op, v.name, false, true));
-      }
+      for op: operators  DeclareOperator(*builder, op, v.name, v.scalar, v.name);
+
+      _, count := VectorShape(v.name);
+      for op: string.["<", ">", "<=", ">=", "==", "!="]  DeclareOperator(*builder, op, v.name, v.scalar, tprint("bool%", count));
 
       if (v.isSigned) print_to_builder(*builder, "operator - :: (a: %) -> % { % }\n", v.name, v.name, VectorNegateBody(v.name));
+   }
+
+   for name: string.["bool2", "bool3", "bool4"] {
+      for op: string.["==", "!="]  DeclareOperator(*builder, op, name, "bool", name);
    }
 
    return builder_to_string(*builder);
@@ -746,7 +756,7 @@ BUILTIN_VARIABLES :: BuiltinVariable.[
 ];
 
 // T is the type, C is the component type of T (f32 for f32x3), M is the vector type of the matrix T (f32x3 for mat3),
-// U, S and F are T with u32, s32 and f32 components (u32x3 for f32x3)
+// U, S and F are T with u32, s32 and f32 components (u32x3 for f32x3), B is T with bool components (bool3 for f32x3)
 ExpandSignature :: (signature: string, type: string) -> header: string, returnType: string {
    component := type;
    shape := "";
@@ -760,6 +770,7 @@ ExpandSignature :: (signature: string, type: string) -> header: string, returnTy
 
    header := replace(replace(replace(signature, "T", type), "C", component), "M", vector);
    header = replace(replace(replace(header, "U", tprint("u32%", shape)), "S", tprint("s32%", shape)), "F", tprint("f32%", shape));
+   header = replace(header, "B", ifx shape then tprint("bool%", slice(shape, 1, shape.count - 1)) else "bool");
    returnType := slice(header, find_index_from_right(header, "-> ") + 3, header.count);
    return header, returnType;
 }
@@ -767,7 +778,7 @@ ExpandSignature :: (signature: string, type: string) -> header: string, returnTy
 //
 // the math intrinsics have the names of hlsl. each is a GLSL.std.450 instruction or a spirv instruction.
 // the overloads are declared from the signatures. in a signature T is replaced by each of the types, C by the component type of T and M by the vector type of the matrix T.
-// U, S and F are T with u32, s32 and f32 components.
+// U, S and F are T with u32, s32 and f32 components, B is T with bool components.
 //
 MathIntrinsicSignature :: struct {
    signature:  string;
@@ -856,9 +867,13 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "ddy",         UNARY_FLOAT, .Bad,         .Bad,    .Bad,    .DPdy,   false },
    .{ "fwidth",      UNARY_FLOAT, .Bad,         .Bad,    .Bad,    .Fwidth, false },
 
-   // a float is nan or infinity. scalars only, there are no bool vectors
-   .{ "isnan",       .[.{ "(x: T) -> bool", .["f32"] }], .Bad, .Bad, .Bad, .IsNan, false },
-   .{ "isinf",       .[.{ "(x: T) -> bool", .["f32"] }], .Bad, .Bad, .Bad, .IsInf, false },
+   // a float is nan or infinity. of a vector it is a bool for each component: if any(isnan(v))
+   .{ "isnan",       .[.{ "(x: T) -> B", FLOATS }], .Bad, .Bad, .Bad, .IsNan, false },
+   .{ "isinf",       .[.{ "(x: T) -> B", FLOATS }], .Bad, .Bad, .Bad, .IsInf, false },
+
+   // true if any component is true, if all of them are
+   .{ "any",         .[.{ "(x: T) -> bool", .["bool2", "bool3", "bool4"] }], .Bad, .Bad, .Bad, ._Any, false },
+   .{ "all",         .[.{ "(x: T) -> bool", .["bool2", "bool3", "bool4"] }], .Bad, .Bad, .Bad, .All,  false },
 
    // bitcasts: the same bits as another type
    .{ "asuint",       .[.{ "(x: T) -> U", FLOATS }, .{ "(x: T) -> U", SIGNED_INTEGERS }],            .Bad, .Bad, .Bad, .Bitcast, false },

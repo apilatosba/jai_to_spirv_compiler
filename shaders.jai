@@ -4993,6 +4993,9 @@ TestHlslIntrinsics :: (data: *TestIntrinsicData) {
    data.f += exp(f) + exp2(f) + log(f) + log2(f) + abs(f) + sign(f) + floor(f) + ceil(f) + round(f) + trunc(f) + frac(f);
    data.f += min(f, 1) + max(f, 2) + clamp(f, 0, 1) + saturate(f) + lerp(f, 2, 0.5) + step(0.5, f) + smoothstep(0, 1, f);
    if isnan(f) || isinf(f)  data.f = 0;
+   if any(isnan(data.v2)) || any(isnan(v3)) || any(isnan(v4)) || any(isinf(data.v2)) || any(isinf(v3)) || any(isinf(v4))  data.f = 0;
+   if any(data.v2 > 1) || any(v3 < f) || any(1 >= v4)  data.f = 0;
+   if all(data.v2 == data.v2) && all(v3 != v3) && all(v4 <= 1)  data.f = 1;
 
    // a scalar given to a vector parameter is made a vector (clamp(v, 0, 1))
    data.v3 = sin(v3) + abs(v3) + min(v3, v3) + clamp(v3, 0, 1) + clamp(v3, v3, v3) + saturate(v3) + lerp(v3, v3, 0.5) + step(0.5, v3) + smoothstep(0, 1, v3);

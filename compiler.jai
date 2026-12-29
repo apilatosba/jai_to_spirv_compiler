@@ -3428,6 +3428,8 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       case .Fwidth; #through;
       case .IsNan; #through;
       case .IsInf; #through;
+      case ._Any; #through;
+      case .All; #through;
       case .Transpose; #through;
       case .DPdy; #through;
       case .DPdx; {
@@ -6629,13 +6631,21 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
             RETURN(resultSSAId, boolType);
          }
 
-         assert(CompareType(leftType, rightType), "not yet implemented! comparing different types. left: %, right: %, loc: %", leftType.*, rightType.*, GetLocationString(node));
-         type := leftType;
+         // vector < scalar is vector < .{ scalar, scalar, ... }, like in arithmetic
+         leftType, rightType = GetArithmeticOperandTypes(leftType, rightType, cbo.operator_type);
+         leftIsBroadcast  := IsNumericScalar(leftType)  && IsNumericVector(rightType);
+         rightIsBroadcast := IsNumericScalar(rightType) && IsNumericVector(leftType);
+
+         assert(leftIsBroadcast || rightIsBroadcast || CompareType(leftType, rightType), "not yet implemented! comparing different types. left: %, right: %, loc: %", leftType.*, rightType.*, GetLocationString(node));
+         type := ifx leftIsBroadcast then rightType else leftType;
 
          resultSSAId := GetNextSSAId(data);
 
          leftSSAId := GenerateInstructions(data, cbo.left, general, function, currentFunction, .{ spirvShouldHaveBeenType = leftType });
          rightSSAId := GenerateInstructions(data, cbo.right, general, function, currentFunction, .{ spirvShouldHaveBeenType = rightType });
+
+         if (leftIsBroadcast)  leftSSAId = Broadcast(data, function, leftSSAId, type);
+         if (rightIsBroadcast) rightSSAId = Broadcast(data, function, rightSSAId, type);
 
          info, isNumeric := GetNumericInfo(type);
          AssertNotUserOperator(leftType, rightType, cbo);
@@ -9029,6 +9039,11 @@ GetNumericType :: (info: NumericInfo) -> *Type_Info {
 IsNumericVector :: (type: *Type_Info) -> bool {
    info, ok := GetNumericInfo(type);
    return ok && info.components > 1;
+}
+
+IsNumericScalar :: (type: *Type_Info) -> bool {
+   info, ok := GetNumericInfo(type);
+   return ok && info.components == 1;
 }
 
 // this code (and other codes) would have been a lot cleaner if i were to have proper vector types.

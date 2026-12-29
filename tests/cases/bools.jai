@@ -211,3 +211,38 @@ Bools_B15 :: (data: *TestData) {
    Out(data, data.yes);
    Out(data, data.no);
 } @gputest
+
+// each component alone, none and all of them. from locals, from memory, and from a part of a vector
+Bools_Any :: (data: *TestData) {
+   using spirvIntrinsics;
+   for i: 0..15 {
+      bits := data.i[i];
+      v := bool4.{ (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0 };
+      Out(data, any(v));
+      Out(data, any(v.xyz));
+      Out(data, any(v.zw));
+
+      p := cast(*BS) data.memory;
+      p.v = v.yzw;
+      Out(data, any(p.v));
+      if !any(p.v.xy)  Out(data, i);
+   }
+   Out(data, any(bool2.{ data.no, data.yes }) && !any(bool3.{}));
+} @gputest
+
+Bools_All :: (data: *TestData) {
+   using spirvIntrinsics;
+   for i: 0..15 {
+      bits := data.i[i];
+      v := bool4.{ (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0 };
+      Out(data, all(v));
+      Out(data, all(v.xyz));
+      Out(data, all(v.zw));
+
+      p := cast(*BS) data.memory;
+      p.v = v.yzw;
+      Out(data, all(p.v));
+      if !all(p.v.xy)  Out(data, i);
+   }
+   Out(data, all(bool2.{ data.yes, data.yes }) && !all(bool3.{ data.yes, data.no, data.yes }));
+} @gputest
