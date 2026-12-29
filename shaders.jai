@@ -5225,6 +5225,109 @@ TestStorageImageIntegers :: (data: *TestTextureData) {
    data.count = signed.x + ImageReadi(cast(u32) data.storage, coordinate).y + cast(s32) ImageReadu(images[data.image], coordinate).z;
 } @compute @8_8
 
+TestImageAtomicsData :: struct {
+   signed:     u32; // the images, by their format: R32_SINT, R32_UINT, R64_SINT, R64_UINT, R32_SFLOAT
+   unsigned:   u32;
+   signed64:   u32;
+   unsigned64: u32;
+   floating:   u32;
+   s:          s32;
+   u:          u32;
+   s64_:       s64;
+   u64_:       u64;
+   f:          f32;
+}
+
+// the atomics on the texels of an image, by the heap and by the index in it. the type of the value is the type of the image
+TestImageAtomics :: (data: *TestImageAtomicsData) {
+   using spirvIntrinsics;
+   coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
+
+   s := data.s;
+   ImageAtomicStore(images[data.signed], coordinate, s);
+   s += ImageAtomicAdd(images[data.signed], coordinate, s);
+   s += ImageAtomicAdd(images[data.signed], coordinate, (1).(s32));
+   s += ImageAtomicMin(images[data.signed], coordinate, s);
+   s += ImageAtomicMax(images[data.signed], coordinate, s);
+   s += ImageAtomicAnd(images[data.signed], coordinate, s);
+   s += ImageAtomicOr(images[data.signed], coordinate, s);
+   s += ImageAtomicXor(images[data.signed], coordinate, s);
+   s += ImageAtomicExchange(images[data.signed], coordinate, s);
+   s += ImageAtomicCompareExchange(images[data.signed], coordinate, s, s + 1);
+   data.s = s + ImageAtomicLoadi(images[data.signed], coordinate);
+
+   u := data.u;
+   ImageAtomicStore(data.unsigned, coordinate, u);
+   u += ImageAtomicAdd(data.unsigned, coordinate, u);
+   u += ImageAtomicAdd(data.unsigned, .{ 1, 2 }, (1).(u32));
+   u += ImageAtomicMin(data.unsigned, coordinate, u);
+   u += ImageAtomicMax(data.unsigned, coordinate, u);
+   u += ImageAtomicAnd(data.unsigned, coordinate, u);
+   u += ImageAtomicOr(data.unsigned, coordinate, u);
+   u += ImageAtomicXor(data.unsigned, coordinate, u);
+   u += ImageAtomicExchange(data.unsigned, coordinate, u);
+   u += ImageAtomicCompareExchange(data.unsigned, coordinate, u, u + 1);
+   data.u = u + ImageAtomicLoadu(data.unsigned, coordinate);
+} @compute @8_8
+
+// the semantics, by the heap and by the index. the same image is read without an atomic too, it is another OpTypeImage
+TestImageAtomicSemantics :: (data: *TestImageAtomicsData) {
+   using spirvIntrinsics;
+   coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
+   data.u  = ImageAtomicLoadu(images[data.unsigned], coordinate, .Acquire);
+   data.u += ImageAtomicLoadu(data.unsigned, coordinate, .Acquire);
+   data.u += ImageAtomicAdd(images[data.unsigned], coordinate, data.u, .AcquireRelease);
+   data.u += ImageAtomicAdd(data.unsigned, coordinate, data.u, semantics = MemorySemantics.AcquireRelease);
+   data.u += ImageAtomicCompareExchange(images[data.unsigned], coordinate, data.u, (0).(u32), .AcquireRelease);
+   data.u += ImageAtomicCompareExchange(data.unsigned, coordinate, data.u, (0).(u32), .Release);
+   ImageAtomicStore(images[data.unsigned], coordinate, data.u, .Release);
+   ImageAtomicStore(data.unsigned, coordinate, data.u, .Release);
+   data.u += ImageReadu(data.unsigned, coordinate).x;
+} @compute @8_8
+
+// Int64ImageEXT
+TestImageAtomics64 :: (data: *TestImageAtomicsData) {
+   using spirvIntrinsics;
+   coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
+
+   s := data.s64_;
+   ImageAtomicStore(images[data.signed64], coordinate, s);
+   s += ImageAtomicAdd(images[data.signed64], coordinate, s);
+   s += ImageAtomicMin(images[data.signed64], coordinate, s);
+   s += ImageAtomicMax(images[data.signed64], coordinate, s);
+   s += ImageAtomicAnd(images[data.signed64], coordinate, s);
+   s += ImageAtomicOr(images[data.signed64], coordinate, s);
+   s += ImageAtomicXor(images[data.signed64], coordinate, s);
+   s += ImageAtomicExchange(images[data.signed64], coordinate, s);
+   s += ImageAtomicCompareExchange(images[data.signed64], coordinate, s, s + 1);
+   data.s64_ = s + ImageAtomicLoadi64(images[data.signed64], coordinate);
+
+   u := data.u64_;
+   ImageAtomicStore(data.unsigned64, coordinate, u);
+   u += ImageAtomicAdd(data.unsigned64, coordinate, u);
+   u += ImageAtomicMin(data.unsigned64, coordinate, u);
+   u += ImageAtomicMax(data.unsigned64, coordinate, u);
+   u += ImageAtomicAnd(data.unsigned64, coordinate, u);
+   u += ImageAtomicOr(data.unsigned64, coordinate, u);
+   u += ImageAtomicXor(data.unsigned64, coordinate, u);
+   u += ImageAtomicExchange(data.unsigned64, coordinate, u);
+   u += ImageAtomicCompareExchange(data.unsigned64, coordinate, u, u + 1);
+   data.u64_ = u + ImageAtomicLoadu64(data.unsigned64, coordinate);
+} @compute @8_8
+
+// add, min and max of floats are extensions
+TestImageAtomicsFloat :: (data: *TestImageAtomicsData) {
+   using spirvIntrinsics;
+   coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
+   f := data.f;
+   ImageAtomicStore(images[data.floating], coordinate, f);
+   f += ImageAtomicAdd(images[data.floating], coordinate, f);
+   f += ImageAtomicMin(images[data.floating], coordinate, 0.5);
+   f += ImageAtomicMax(data.floating, coordinate, f);
+   f += ImageAtomicExchange(data.floating, coordinate, f);
+   data.f = f + ImageAtomicLoad(images[data.floating], coordinate) + ImageAtomicLoad(data.floating, coordinate);
+} @compute @8_8
+
 TestStorageImageReadWrite :: (data: *TestTextureData) {
    using spirvIntrinsics;
    c := texturegrad(images[data.image], samplers[data.sampler], .{ 0, 0 }, .{ 0, 0 }, .{ 1, 1 });

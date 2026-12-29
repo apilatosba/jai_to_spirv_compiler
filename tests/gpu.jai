@@ -8,6 +8,7 @@
 #import "osor_vulkan";
 
 deviceName: string;
+hasFloatImageAddMinMax: bool; // atomics on float images. add, min and max are optional, radv doesnt have them
 
 InitializeGpu :: (deviceIndex: int) {
    library := dlopen("libvulkan.so.1", RTLD_LAZY);
@@ -42,10 +43,22 @@ InitializeGpu :: (deviceIndex: int) {
       "VK_EXT_shader_object\0".data,
       "VK_EXT_descriptor_heap\0".data,
       "VK_KHR_shader_untyped_pointers\0".data,
+      "VK_EXT_shader_image_atomic_int64\0".data,
+      "VK_EXT_shader_atomic_float\0".data,
+      "VK_EXT_shader_atomic_float2\0".data,
    ];
+
+   // these enable what the driver has
+   imageInt64: VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT;
+   atomicFloat: VkPhysicalDeviceShaderAtomicFloatFeaturesEXT = .{ pNext = *imageInt64 };
+   atomicFloat2: VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT = .{ pNext = *atomicFloat };
+   supported: VkPhysicalDeviceFeatures2 = .{ pNext = *atomicFloat2 };
+   vkGetPhysicalDeviceFeatures2(physicalDevice, *supported);
+   hasFloatImageAddMinMax = atomicFloat.shaderImageFloat32AtomicAdd && atomicFloat2.shaderImageFloat32AtomicMinMax;
 
    untypedPointers: VkPhysicalDeviceShaderUntypedPointersFeaturesKHR = .{
       sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR,
+      pNext = *atomicFloat2,
       shaderUntypedPointers = 1,
    };
    descriptorHeap: VkPhysicalDeviceDescriptorHeapFeaturesEXT = .{
@@ -83,6 +96,8 @@ InitializeGpu :: (deviceIndex: int) {
       shaderInt64 = 1,
       shaderInt16 = 1,
       shaderFloat64 = 1,
+      shaderStorageImageReadWithoutFormat = 1,
+      shaderStorageImageWriteWithoutFormat = 1,
    };
 
    priority: float32 = 1;
@@ -123,12 +138,13 @@ InitializeGpu :: (deviceIndex: int) {
    Check(vkCreateFence(device, *fenceInfo, null, *fence));
 }
 
-AllocateGpuMemory :: (size: int) -> cpu: *void, gpu: u64 {
+AllocateGpuMemory :: (size: int, isDescriptorHeap := false) -> cpu: *void, gpu: u64 {
    bufferInfo: VkBufferCreateInfo = .{
       sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       size = xx size,
       usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
    };
+   if (isDescriptorHeap)  bufferInfo.usage |= VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT;
    buffer: VkBuffer;
    Check(vkCreateBuffer(device, *bufferInfo, null, *buffer));
 
@@ -199,14 +215,15 @@ Run :: (spirv: string, address: u64) -> bool {
       data = .{ *address, size_of(u64) },
    };
    vkCmdPushDataEXT(commandBuffer, *pushData);
+   if (images.count)  BindImages();
    vkCmdDispatch(commandBuffer, 1, 1, 1);
 
    barrier: VkMemoryBarrier2 = .{
       sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
       srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
       srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT,
-      dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
-      dstAccessMask = VK_ACCESS_2_HOST_READ_BIT,
+      dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, // the next stage of an @imagetest reads what this one wrote
+      dstAccessMask = VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
    };
    dependency: VkDependencyInfo = .{
       sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
@@ -226,7 +243,106 @@ Run :: (spirv: string, address: u64) -> bool {
    return vkWaitForFences(device, 1, *fence, 1, 5_000_000_000) == VK_SUCCESS;
 }
 
+// one storage image for each of IMAGE_FORMATS, and the descriptor heap they are in. the index of an image in the heap is its index in IMAGE_FORMATS
+CreateImages :: () {
+   heapProperties: VkPhysicalDeviceDescriptorHeapPropertiesEXT;
+   properties: VkPhysicalDeviceProperties2 = .{ pNext = *heapProperties };
+   vkGetPhysicalDeviceProperties2(physicalDevice, *properties);
+
+   Align :: (x: u64, alignment: u64) -> u64 { return (x + alignment - 1) / alignment * alignment; }
+   stride := Align(heapProperties.imageDescriptorSize, heapProperties.imageDescriptorAlignment);
+   heapReservedSize = heapProperties.minResourceHeapReservedRange; // the driver uses this part of the heap, it is at the end
+   heapSize = Align(stride * IMAGE_FORMATS.count + heapReservedSize, heapProperties.resourceHeapAlignment);
+   heap, heapGpuAddress := AllocateGpuMemory(xx heapSize, isDescriptorHeap = true);
+   heapAddress = heapGpuAddress;
+   assert(heapAddress % heapProperties.resourceHeapAlignment == 0);
+
+   for IMAGE_FORMATS {
+      imageInfo: VkImageCreateInfo = .{
+         imageType = VK_IMAGE_TYPE_2D,
+         format = it,
+         extent = .{ IMAGE_SIZE, IMAGE_SIZE, 1 },
+         mipLevels = 1,
+         arrayLayers = 1,
+         samples = VK_SAMPLE_COUNT_1_BIT,
+         tiling = VK_IMAGE_TILING_OPTIMAL,
+         usage = VK_IMAGE_USAGE_STORAGE_BIT,
+         initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+      };
+      image: VkImage;
+      Check(vkCreateImage(device, *imageInfo, null, *image));
+      array_add(*images, image);
+
+      requirements: VkMemoryRequirements;
+      vkGetImageMemoryRequirements(device, image, *requirements);
+      type: u32 = 0; // any memory type that the image can be in
+      while ((requirements.memoryTypeBits >> type) & 1) == 0  type += 1;
+      allocateInfo: VkMemoryAllocateInfo = .{ allocationSize = requirements.size, memoryTypeIndex = type };
+      memory: VkDeviceMemory;
+      Check(vkAllocateMemory(device, *allocateInfo, null, *memory));
+      Check(vkBindImageMemory(device, image, memory, 0));
+
+      viewInfo: VkImageViewCreateInfo = .{
+         image = image,
+         viewType = VK_IMAGE_VIEW_TYPE_2D,
+         format = it,
+         subresourceRange = .{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+      };
+      imageDescriptor: VkImageDescriptorInfoEXT = .{ pView = *viewInfo, layout = VK_IMAGE_LAYOUT_GENERAL };
+      descriptor: VkResourceDescriptorInfoEXT = .{ type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE };
+      descriptor.data.pImage = *imageDescriptor;
+      range: VkHostAddressRangeEXT = .{ address = heap + cast(s64) stride * it_index, size = heapProperties.imageDescriptorSize };
+      Check(vkWriteResourceDescriptorsEXT(device, 1, *descriptor, *range));
+   }
+}
+
 #scope_file
+
+IMAGE_SIZE     :: 64;
+IMAGE_FORMATS  :: VkFormat.[ // the indices are in data.jai
+   VK_FORMAT_R32_SINT,
+   VK_FORMAT_R32_UINT,
+   VK_FORMAT_R64_SINT,
+   VK_FORMAT_R64_UINT,
+   VK_FORMAT_R32_SFLOAT,
+   VK_FORMAT_R32G32B32A32_SFLOAT,
+   VK_FORMAT_R32G32B32A32_SINT,
+   VK_FORMAT_R32G32B32A32_UINT,
+   VK_FORMAT_R8G8B8A8_UNORM,
+];
+
+images:              [..] VkImage;
+imagesHaveLayout:    bool;
+heapAddress:         u64;
+heapSize:            u64;
+heapReservedSize:    u64;
+
+// records the bind of the heap, and the first time the layout of the images
+BindImages :: () {
+   if !imagesHaveLayout {
+      imagesHaveLayout = true;
+      for images {
+         barrier: VkImageMemoryBarrier2 = .{
+            srcStageMask = VK_PIPELINE_STAGE_2_NONE,
+            dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
+            oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            image = it,
+            subresourceRange = .{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+         };
+         dependency: VkDependencyInfo = .{ imageMemoryBarrierCount = 1, pImageMemoryBarriers = *barrier };
+         vkCmdPipelineBarrier2(commandBuffer, *dependency);
+      }
+   }
+
+   bindInfo: VkBindHeapInfoEXT = .{
+      heapRange = .{ address = heapAddress, size = heapSize },
+      reservedRangeOffset = heapSize - heapReservedSize,
+      reservedRangeSize = heapReservedSize,
+   };
+   vkCmdBindResourceHeapEXT(commandBuffer, *bindInfo);
+}
 
 physicalDevice:   VkPhysicalDevice;
 device:           VkDevice;

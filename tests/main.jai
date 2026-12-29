@@ -13,7 +13,8 @@ Case :: struct {
    procedure:  (data: *TestData);
 }
 
-#placeholder CASES; // from run.jai
+#placeholder CASES;       // from run.jai
+#placeholder IMAGE_CASES;
 
 // everything a case can touch, in one allocation
 Block :: struct {
@@ -71,6 +72,64 @@ FloatsMatch :: (a: float64, b: float64) -> bool {
 // llvmpipe reads the memory of a loop even in the lanes that have already left it, so it crashes if the pointer is null by then (while p { ... p.* ... }).
 // (LLVM 22.1.8. the spirv is fine, and so are the hardware drivers)
 LLVMPIPE_CRASHES :: string.["WhileIf_D7"];
+
+SkipImageTest :: (name: string) -> bool {
+   if (name == "ImageAtomics_FloatAddMinMax")  return !Gpu.hasFloatImageAddMinMax;
+   return false;
+}
+
+// a race doesnt have to happen the first time
+IMAGE_TEST_REPEATS :: 20;
+
+RunImageCases :: () -> failures: int {
+   if (IMAGE_CASES.count == 0) return 0;
+
+   Gpu.CreateImages();
+   memory, gpuAddress := Gpu.AllocateGpuMemory(size_of(ImageTestData));
+   data := cast(*ImageTestData) memory;
+
+   failures := 0;
+   skipped := 0;
+   for name: IMAGE_CASES {
+      if SkipImageTest(name) {
+         print("skipped, the driver doesnt have the feature: %\n", name);
+         skipped += 1;
+         continue;
+      }
+
+      spirv, ok := read_entire_file(tprint("build/%.spv", name));
+      assert(ok, "no spirv for %", name);
+
+      failed := false;
+      for 1..IMAGE_TEST_REPEATS {
+         memset(data, 0, size_of(ImageTestData));
+         for stage: 0..2 {
+            data.stage = xx stage;
+            if !Gpu.Run(spirv, gpuAddress) {
+               print("FAIL %: the gpu didnt finish\n", name);
+               exit(1); // the device is lost
+            }
+         }
+
+         if data.count == 0 {
+            print("FAIL %: it didnt check anything\n", name);
+            failed = true;
+         }
+         for index: 0..data.count - 1 {
+            if (data.got[index] == data.want[index]) continue;
+            print("FAIL %: check %: got %, want %\n", name, index, data.got[index], data.want[index]);
+            failed = true;
+         }
+         if (failed) break;
+      }
+
+      if (failed) failures += 1;
+      reset_temporary_storage();
+   }
+
+   print("% image cases, % failed\n", IMAGE_CASES.count - skipped, failures);
+   return failures;
+}
 
 main :: () {
    arguments := get_command_line_arguments();
@@ -144,5 +203,7 @@ main :: () {
    }
 
    print("% cases, % failed\n", CASES.count - skipped, failures);
-   if (failures) exit(1);
+
+   imageFailures := RunImageCases();
+   if (failures || imageFailures) exit(1);
 }

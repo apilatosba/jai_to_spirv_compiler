@@ -3,11 +3,12 @@
 //
 // the differential test: every procedure of cases.jai noted @gputest is compiled to spirv, runs on the gpu, and runs on the cpu (it is a normal jai procedure).
 // both have to write the same results. so jai itself says what the right answer is, not a comment and not the one who wrote the test.
+// a procedure noted @imagetest uses images. the cpu doesnt have them, so it only runs on the gpu and says itself what the right answer is (see ImageTestData).
 // a procedure noted @compileerror has to be rejected by the compiler, with an error that contains the other note: } @compileerror @"part of the message"
 //
 //    jai run.jai                         everything, on the first gpu
 //    jai run.jai - device=1              on another gpu (vulkaninfo --summary lists them. lavapipe is a second opinion, it doesnt share its compiler with the hardware drivers)
-//    jai run.jai - only=CaseName         one case, @gputest or @compileerror
+//    jai run.jai - only=CaseName         one case, @gputest, @imagetest or @compileerror
 //    jai run.jai - no_errors             skips the @compileerror cases (each one is its own jai process, since an error ends the compilation)
 //    jai run.jai - no_run                only compiles and validates, doesnt need a gpu
 //
@@ -21,7 +22,8 @@
 #import "Hash_Table";
 ApilaSpirv :: #import "ApilaSpirv"(METAPROGRAM = true);
 
-BUILD_FOLDER :: "build";
+BUILD_FOLDER           :: "build";
+IMAGE_TEST_INVOCATIONS :: 64; // the same as in data.jai
 
 #run {
    set_build_options_dc(.{ do_output = false });
@@ -57,6 +59,7 @@ BUILD_FOLDER :: "build";
    set_build_options(options, w);
 
    tests:      [..] *Code_Procedure_Header;
+   imageTests: [..] *Code_Procedure_Header;
    errorCases: [..] *Code_Procedure_Header;
    casesAdded := false;
 
@@ -71,6 +74,7 @@ BUILD_FOLDER :: "build";
             for (cast(*Message_Typechecked) message).procedure_headers {
                for note: it.expression.notes {
                   if (note.text == "gputest")   array_add(*tests, it.expression);
+                  if (note.text == "imagetest")  array_add(*imageTests, it.expression);
                   if (note.text == "compileerror")  array_add(*errorCases, it.expression);
                }
             }
@@ -82,8 +86,8 @@ BUILD_FOLDER :: "build";
 
             b: String_Builder;
             append(*b, "CASES :: Case.[\n");
-            Compile :: (header: *Code_Procedure_Header) {
-               spirv, untypechecked := ApilaSpirv.CompileEntryPoint(header, .Compute);
+            Compile :: (header: *Code_Procedure_Header, workgroupSize: u32 = 1) {
+               spirv, untypechecked := ApilaSpirv.CompileEntryPoint(header, .Compute, .[workgroupSize, 1, 1]);
                assert(untypechecked == null, "the body of % is not typechecked", ifx untypechecked then untypechecked.name else "");
                path := tprint("%/%.spv", BUILD_FOLDER, header.name);
                write_entire_file(path, spirv.data, spirv.count);
@@ -101,6 +105,14 @@ BUILD_FOLDER :: "build";
             // a @compileerror case that compiles ends up here without an error, the process that started this one sees that it didnt fail
             if only {
                for errorCases  if (it.name == only) Compile(it);
+            }
+            append(*b, "];\n");
+
+            append(*b, "IMAGE_CASES :: string.[\n");
+            for imageTests {
+               if (only && it.name != only) continue;
+               Compile(it, IMAGE_TEST_INVOCATIONS);
+               print_to_builder(*b, "   \"%\",\n", it.name);
             }
             append(*b, "];\n");
             add_build_string(builder_to_string(*b), w);

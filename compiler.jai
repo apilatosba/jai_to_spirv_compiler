@@ -905,6 +905,147 @@ GenerateTextureFunction :: (data: *CompilationData, textureFunction: *ResourceFu
    return resultSSAId;
 }
 
+GetImageAtomic :: (name: string) -> *ImageAtomic {
+   for * IMAGE_ATOMICS  if (it.name == name) return it;
+   return null;
+}
+
+// the atomics on images are the atomics on pointers, on the pointer to a texel. the type of the value determines the type and the format of the image, spirv requires the format for these
+GenerateImageAtomic :: (data: *CompilationData, imageAtomic: *ImageAtomic, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, spirvType: **Type_Info) -> SSAId {
+   arguments := cpc.arguments_sorted;
+
+   // load is the only one without a value, store is the only one that doesnt return it
+   valueType: *Type_Info;
+   if (imageAtomic.atomic == ATOMIC_STORE_FUNCTION_NAME)  valueType = header.arguments[2].type;
+   else                                                   valueType = (cast(*Type_Info_Procedure) header.type).return_types[0];
+
+   // the types are the ones in IMAGE_ATOMICS
+   info := GetNumericInfo(valueType);
+   format := SpvImageFormat.R32f;
+   if (info.kind == .Signed)    format = ifx info.bitSize == 64 then SpvImageFormat.R64i else .R32i;
+   if (info.kind == .Unsigned)  format = ifx info.bitSize == 64 then SpvImageFormat.R64ui else .R32ui;
+
+   if (info.bitSize == 64) {
+      RequireCapability(data, .Int64ImageEXT);
+      RequireExtension(data, "SPV_EXT_shader_image_int64");
+   }
+
+   imageType := New(TypeInfoImage);
+   imageType.* = .{
+      sampledType       = valueType,
+      dimensionality    = ._2D,
+      depth             = 0,
+      arrayed           = 0,
+      ms                = 0,
+      sampled           = 2,
+      imageFormat       = format,
+   };
+
+   imagePointerSSAId := GenerateInstructions(data, arguments[0], general, function, currentFunction, .{ isLValue = true, accessChainBaseArrayElementTypeIfImageHeap = imageType });
+   coordinateSSAId   := GenerateInstructions(data, arguments[1], general, function, currentFunction, .{ spirvShouldHaveBeenType = header.arguments[1].type });
+   sampleSSAId       := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = 0, bitSize = 32 } }); // it has to be 0, the image isnt multisampled
+
+   texelPointerSSAId := GetNextSSAId(data);
+   WriteSingleInstructionIfReachable(
+      function,
+      *data.isBlockReachable,
+      .UntypedImageTexelPointerEXT,
+      GetSSAId(data, GetPointerTypeIdentifier(type_info(void), .Image)),
+      texelPointerSSAId,
+      GetSSAId(data, .{ type = ._Type, _type = imageType }),
+      imagePointerSSAId,
+      coordinateSSAId,
+      sampleSSAId
+   );
+
+   return GenerateAtomic(data, imageAtomic.atomic, imageAtomic.name, texelPointerSSAId, valueType, .Device, cpc, 2, general, function, currentFunction, spirvType);
+}
+
+// the instruction of an atomic. atomic is its ATOMIC_*_FUNCTION_NAME and name is the name of the function that is called (ImageAtomicAdd is AtomicAdd). firstOperand is the index of the first argument after the ones that give the pointer: the values, and semantics is the last one
+GenerateAtomic :: (data: *CompilationData, atomic: string, name: string, pointerSSAId: SSAId, valueType: *Type_Info, scope: SpvScope, cpc: *Code_Procedure_Call, firstOperand: int, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, spirvType: **Type_Info) -> SSAId {
+   argumentNodes := cpc.arguments_sorted;
+
+   info, isNumeric := GetNumericInfo(valueType);
+   isFloat := isNumeric && info.kind == .Float;
+   assert(isNumeric && info.components == 1 && (info.kind == .Signed || info.kind == .Unsigned || info.kind == .Float) && (info.bitSize == 32 || info.bitSize == 64), "type: %, loc: %", TypeName(valueType), GetLocationString(cpc));
+   if (!isFloat && info.bitSize == 64) data.usesInt64Atomics = true;
+
+   scopeSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx scope, bitSize = 32 } });
+
+   // the semantics argument has to be a constant, spirv wants the id of a constant
+   semanticsNode := argumentNodes[argumentNodes.count - 1];
+   semanticsValue, isConstant := EvaluateConstant(data, semanticsNode);
+   assert(isConstant && semanticsValue.kind == .Int, "the semantics of % has to be a constant. loc: %", name, GetLocationString(semanticsNode));
+   semantics := cast(MemorySemantics) semanticsValue.bits;
+   assert(atomic != ATOMIC_LOAD_FUNCTION_NAME  || semantics == .Relaxed || semantics == .Acquire, "% cant be % (a load cant release). loc: %", name, semantics, GetLocationString(semanticsNode));
+   assert(atomic != ATOMIC_STORE_FUNCTION_NAME || semantics == .Relaxed || semantics == .Release, "% cant be % (a store cant acquire). loc: %", name, semantics, GetLocationString(semanticsNode));
+   semanticsSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx SpirvMemorySemantics(semantics), bitSize = 32 } });
+
+   // load and store are core for every type (floats need the shader*Float*Atomics feature of VK_EXT_shader_atomic_float)
+   if (atomic == ATOMIC_LOAD_FUNCTION_NAME) {
+      resultSSAId := GetNextSSAId(data);
+      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .AtomicLoad, GetSSAId(data, .{ type = ._Type, _type = valueType }), resultSSAId, pointerSSAId, scopeSSAId, semanticsSSAId);
+      spirvType.* = valueType;
+      return resultSSAId;
+   }
+   if (atomic == ATOMIC_STORE_FUNCTION_NAME) {
+      valueSSAId := GenerateInstructions(data, argumentNodes[firstOperand], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
+      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .AtomicStore, pointerSSAId, scopeSSAId, semanticsSSAId, valueSSAId);
+      return 0;
+   }
+
+   signed := info.kind == .Signed;
+   op: SpvOp;
+   if isFloat {
+      // add, min and max are extensions (exchange is core). the language only declares the float overloads of these and of exchange
+      if atomic == {
+         case ATOMIC_ADD_FUNCTION_NAME; {
+            op = .AtomicFAddEXT;
+            RequireCapability(data, ifx info.bitSize == 64 then SpvCapability.AtomicFloat64AddEXT else .AtomicFloat32AddEXT);
+            RequireExtension(data, "SPV_EXT_shader_atomic_float_add");
+         }
+         case ATOMIC_MIN_FUNCTION_NAME; #through;
+         case ATOMIC_MAX_FUNCTION_NAME; {
+            op = ifx atomic == ATOMIC_MIN_FUNCTION_NAME then SpvOp.AtomicFMinEXT else .AtomicFMaxEXT;
+            RequireCapability(data, ifx info.bitSize == 64 then SpvCapability.AtomicFloat64MinMaxEXT else .AtomicFloat32MinMaxEXT);
+            RequireExtension(data, "SPV_EXT_shader_atomic_float_min_max");
+         }
+         case ATOMIC_EXCHANGE_FUNCTION_NAME; op = .AtomicExchange;
+         case; assert(false, "% doesnt exist for floats. loc: %", name, GetLocationString(cpc));
+      }
+   } else {
+      if atomic == {
+         case ATOMIC_ADD_FUNCTION_NAME;      op = .AtomicIAdd;
+         case ATOMIC_MIN_FUNCTION_NAME;      op = ifx signed then SpvOp.AtomicSMin else .AtomicUMin;
+         case ATOMIC_MAX_FUNCTION_NAME;      op = ifx signed then SpvOp.AtomicSMax else .AtomicUMax;
+         case ATOMIC_AND_FUNCTION_NAME;      op = .AtomicAnd;
+         case ATOMIC_OR_FUNCTION_NAME;       op = .AtomicOr;
+         case ATOMIC_XOR_FUNCTION_NAME;      op = .AtomicXor;
+         case ATOMIC_EXCHANGE_FUNCTION_NAME; op = .AtomicExchange;
+         case ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME; op = .AtomicCompareExchange;
+      }
+   }
+
+   valueTypeSSAId := GetSSAId(data, .{ type = ._Type, _type = valueType });
+   resultSSAId := GetNextSSAId(data);
+
+   if (op == .AtomicCompareExchange) {
+      // AtomicCompareExchange(pointer, comparator, value)
+      comparatorSSAId := GenerateInstructions(data, argumentNodes[firstOperand], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
+      valueSSAId := GenerateInstructions(data, argumentNodes[firstOperand + 1], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
+      // the semantics of when it doesnt store cant release (and cant be stronger than the ones of when it stores)
+      unequal := ifx semantics == .AcquireRelease then MemorySemantics.Acquire else ifx semantics == .Release then MemorySemantics.Relaxed else semantics;
+      unequalSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx SpirvMemorySemantics(unequal), bitSize = 32 } });
+      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, op, valueTypeSSAId, resultSSAId, pointerSSAId, scopeSSAId, semanticsSSAId, unequalSSAId, valueSSAId, comparatorSSAId);
+   } else {
+      valueSSAId := GenerateInstructions(data, argumentNodes[firstOperand], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
+      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, op, valueTypeSSAId, resultSSAId, pointerSSAId, scopeSSAId, semanticsSSAId, valueSSAId);
+   }
+
+   spirvType.* = valueType;
+   return resultSSAId;
+}
+
 // prolly i need a lock or something when make the compiler run in parallel         - apila, 10/06/26
 workspaceToBuildOptions: Table(Workspace, BuildOptions);
 
@@ -4481,6 +4622,7 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       case .GroupNonUniformShuffleXor; #through;
       case .GroupNonUniformShuffleUp; #through;
       case .GroupNonUniformShuffleDown; #through;
+      case .UntypedImageTexelPointerEXT; #through;
       case .BitReverse; {
          array_add(b, OpWordCount(op, operands.count));
          for operands  array_add(b, OperandWord(it));
@@ -6808,7 +6950,8 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
       case .ARRAY_SUBSCRIPT;
          DESCRIPTOR_HEAP_BODY :: (elementType: *Type_Info, heapIdentifier: Identifier, caller := #scope_caller) #expand {
             data, cbo, additionalData := caller.data, caller.cbo, caller.additionalData;
-            assert(additionalData.isLValue == false, "i am kinda treating this as a intrinsic function call. maybe i should just have idk a function instead of an intrinsic array. idk.");
+            // the atomics on images need the pointer to the image (see GenerateImageAtomic)
+            assert(additionalData.isLValue == false || additionalData.accessChainBaseArrayElementTypeIfImageHeap != null, "i am kinda treating this as a intrinsic function call. maybe i should just have idk a function instead of an intrinsic array. idk.");
 
             indexSSAId := GenerateInstructions(data, cbo.right, caller.general, caller.function, caller.currentFunction, .{ spirvShouldHaveBeenType = type_info(s32) });
             tira := New(TypeInfoRuntimeArray);
@@ -6830,6 +6973,8 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
                GetSSAId(data, heapIdentifier),
                indexSSAId
             );
+
+            if (additionalData.isLValue) RETURN(lValueSSAId, returnTypeIdentifier._type);
 
             dereferencedSSAId := Load(data, caller.function, .{ type = ._Type, _type = elementType }, lValueSSAId, SpvStorageClass.Function);
             RETURN(dereferencedSSAId, elementType);
@@ -7246,6 +7391,14 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          RETURN(resultSSAId, resultSpirvType);
       }
 
+      // ImageAtomicAdd... (see IMAGE_ATOMICS)
+      imageAtomic := GetImageAtomic(identifierName);
+      if (imageAtomic != null) {
+         resultSpirvType: *Type_Info;
+         resultSSAId := GenerateImageAtomic(data, imageAtomic, cpc, header, general, function, currentFunction, *resultSpirvType);
+         RETURN(resultSSAId, resultSpirvType);
+      }
+
       // SubgroupAdd, SubgroupBallot... (see SUBGROUP_INTRINSICS)
       subgroupIntrinsic := GetSubgroupIntrinsic(identifierName);
       if (subgroupIntrinsic != null) {
@@ -7490,84 +7643,11 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          assert(!IsUnionAddress(pointerSSAId), "atomics on a member of a union in % memory are not possible, it is not a pointer in spirv (its tag is, and so are the members of a union in buffer memory). loc: %", tip.storageClass, GetLocationString(node));
 
          valueType := tip.pointerTo;
-         info, isNumeric := GetNumericInfo(valueType);
-         isFloat := isNumeric && info.kind == .Float;
-         assert(isNumeric && info.components == 1 && (info.kind == .Signed || info.kind == .Unsigned || info.kind == .Float) && (info.bitSize == 32 || info.bitSize == 64), "type: %, loc: %", TypeName(valueType), GetLocationString(node));
-         if (!isFloat && info.bitSize == 64) data.usesInt64Atomics = true;
-
          scope := ifx tip.storageClass == .PhysicalStorageBuffer then SpvScope.Device else SpvScope.Workgroup;
-         scopeSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx scope, bitSize = 32 } });
 
-         // the semantics argument has to be a constant, spirv wants the id of a constant
-         semanticsNode := argumentNodes[argumentNodes.count - 1];
-         semanticsValue, isConstant := EvaluateConstant(data, semanticsNode);
-         assert(isConstant && semanticsValue.kind == .Int, "the semantics of % has to be a constant. loc: %", identifierName, GetLocationString(semanticsNode));
-         semantics := cast(MemorySemantics) semanticsValue.bits;
-         assert(identifierName != ATOMIC_LOAD_FUNCTION_NAME  || semantics == .Relaxed || semantics == .Acquire, "% cant be % (a load cant release). loc: %", identifierName, semantics, GetLocationString(semanticsNode));
-         assert(identifierName != ATOMIC_STORE_FUNCTION_NAME || semantics == .Relaxed || semantics == .Release, "% cant be % (a store cant acquire). loc: %", identifierName, semantics, GetLocationString(semanticsNode));
-         semanticsSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx SpirvMemorySemantics(semantics), bitSize = 32 } });
-
-         // load and store are core for every type (floats need the shader*Float*Atomics feature of VK_EXT_shader_atomic_float)
-         if (identifierName == ATOMIC_LOAD_FUNCTION_NAME) {
-            resultSSAId := GetNextSSAId(data);
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .AtomicLoad, GetSSAId(data, .{ type = ._Type, _type = valueType }), resultSSAId, pointerSSAId, scopeSSAId, semanticsSSAId);
-            RETURN(resultSSAId, valueType);
-         }
-         if (identifierName == ATOMIC_STORE_FUNCTION_NAME) {
-            valueSSAId := GenerateInstructions(data, argumentNodes[1], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .AtomicStore, pointerSSAId, scopeSSAId, semanticsSSAId, valueSSAId);
-            RETURN(0, null);
-         }
-
-         signed := info.kind == .Signed;
-         op: SpvOp;
-         if isFloat {
-            // add, min and max are extensions (exchange is core). the language only declares the float overloads of these and of exchange
-            if identifierName == {
-               case ATOMIC_ADD_FUNCTION_NAME; {
-                  op = .AtomicFAddEXT;
-                  RequireCapability(data, ifx info.bitSize == 64 then SpvCapability.AtomicFloat64AddEXT else .AtomicFloat32AddEXT);
-                  RequireExtension(data, "SPV_EXT_shader_atomic_float_add");
-               }
-               case ATOMIC_MIN_FUNCTION_NAME; #through;
-               case ATOMIC_MAX_FUNCTION_NAME; {
-                  op = ifx identifierName == ATOMIC_MIN_FUNCTION_NAME then SpvOp.AtomicFMinEXT else .AtomicFMaxEXT;
-                  RequireCapability(data, ifx info.bitSize == 64 then SpvCapability.AtomicFloat64MinMaxEXT else .AtomicFloat32MinMaxEXT);
-                  RequireExtension(data, "SPV_EXT_shader_atomic_float_min_max");
-               }
-               case ATOMIC_EXCHANGE_FUNCTION_NAME; op = .AtomicExchange;
-               case; assert(false, "% doesnt exist for floats. loc: %", identifierName, GetLocationString(node));
-            }
-         } else {
-            if identifierName == {
-               case ATOMIC_ADD_FUNCTION_NAME;      op = .AtomicIAdd;
-               case ATOMIC_MIN_FUNCTION_NAME;      op = ifx signed then SpvOp.AtomicSMin else .AtomicUMin;
-               case ATOMIC_MAX_FUNCTION_NAME;      op = ifx signed then SpvOp.AtomicSMax else .AtomicUMax;
-               case ATOMIC_AND_FUNCTION_NAME;      op = .AtomicAnd;
-               case ATOMIC_OR_FUNCTION_NAME;       op = .AtomicOr;
-               case ATOMIC_XOR_FUNCTION_NAME;      op = .AtomicXor;
-               case ATOMIC_EXCHANGE_FUNCTION_NAME; op = .AtomicExchange;
-               case ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME; op = .AtomicCompareExchange;
-            }
-         }
-
-         valueTypeSSAId := GetSSAId(data, .{ type = ._Type, _type = valueType });
-         resultSSAId := GetNextSSAId(data);
-
-         if (op == .AtomicCompareExchange) {
-            // AtomicCompareExchange(pointer, comparator, value)
-            comparatorSSAId := GenerateInstructions(data, argumentNodes[1], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
-            valueSSAId := GenerateInstructions(data, argumentNodes[2], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
-            // the semantics of when it doesnt store cant release (and cant be stronger than the ones of when it stores)
-            unequal := ifx semantics == .AcquireRelease then MemorySemantics.Acquire else ifx semantics == .Release then MemorySemantics.Relaxed else semantics;
-            unequalSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx SpirvMemorySemantics(unequal), bitSize = 32 } });
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, op, valueTypeSSAId, resultSSAId, pointerSSAId, scopeSSAId, semanticsSSAId, unequalSSAId, valueSSAId, comparatorSSAId);
-         } else {
-            valueSSAId := GenerateInstructions(data, argumentNodes[1], general, function, currentFunction, .{ spirvShouldHaveBeenType = valueType });
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, op, valueTypeSSAId, resultSSAId, pointerSSAId, scopeSSAId, semanticsSSAId, valueSSAId);
-         }
-
-         RETURN(resultSSAId, valueType);
+         resultSpirvType: *Type_Info;
+         resultSSAId := GenerateAtomic(data, identifierName, identifierName, pointerSSAId, valueType, scope, cpc, 1, general, function, currentFunction, *resultSpirvType);
+         RETURN(resultSSAId, resultSpirvType);
       }
 
       case TRACE_RAY_FUNCTION_NAME; {

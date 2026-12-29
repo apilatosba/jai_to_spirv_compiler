@@ -49,3 +49,37 @@ Out :: (data: *TestData, x: u32)  { data.out[data.count] = x; data.count += 1; }
 Out :: (data: *TestData, x: bool) { data.out[data.count] = ifx x then 1 else 0; data.count += 1; }
 OutF :: (data: *TestData, x: f32) { data.fout[data.fcount] = x; data.fcount += 1; }
 OutD :: (data: *TestData, x: f64) { data.fout[data.fcount] = x; data.fcount += 1; }
+
+//
+// what an @imagetest case gets. the images only exist on the gpu, so the case says what is right itself (Expect).
+// IMAGE_TEST_INVOCATIONS invocations run in one workgroup, and the case runs three times (stage is 0, 1, 2) with the images and this data kept between them.
+// so a case can write the images in stage 0, do what it tests in stage 1, and check in stage 2.
+//
+ImageTestData :: struct {
+   stage:   s32;
+   count:   s32;        // of got and want
+   got:     [128] s64;
+   want:    [128] s64;
+   seen:    [IMAGE_TEST_INVOCATIONS] u32; // zero before stage 0
+}
+
+IMAGE_TEST_INVOCATIONS :: 64;
+
+// the indices of the images in the heap. they are 2D storage images of 64x64. the order is the order of IMAGE_FORMATS in gpu.jai
+IMAGE_R32_SINT:            u32 : 0;
+IMAGE_R32_UINT:            u32 : 1;
+IMAGE_R64_SINT:            u32 : 2;
+IMAGE_R64_UINT:            u32 : 3;
+IMAGE_R32_SFLOAT:          u32 : 4;
+IMAGE_R32G32B32A32_SFLOAT: u32 : 5;
+IMAGE_R32G32B32A32_SINT:   u32 : 6;
+IMAGE_R32G32B32A32_UINT:   u32 : 7;
+IMAGE_R8G8B8A8_UNORM:      u32 : 8;
+
+// not atomic, only one invocation can call these
+Expect :: (data: *ImageTestData, got: s64, want: s64) {
+   data.got[data.count]  = got;
+   data.want[data.count] = want;
+   data.count += 1;
+}
+Expect :: (data: *ImageTestData, got: bool, want: bool) { Expect(data, ifx got then 1 else 0, ifx want then 1 else 0); }

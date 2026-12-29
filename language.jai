@@ -359,7 +359,7 @@ END, SWIZZLE_NAME, INTRINSIC_NOTE_NAME);
    // tlas is the device address of the tlas, see GenerateTlasFromAddress.
    #insert #run sprint("% :: (tlas: u64, rayFlags: RayFlags, cullMask: u32, sbtOffset: u32, sbtStride: u32, missIndex: u32, rayOrigin: f32x3, rayTMin: f32, rayDirection: f32x3, rayTMax: f32, payload: *$T) { } @%", TRACE_RAY_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
 
-   // the functions that take images or samplers, see RESOURCE_FUNCTIONS
+   // the functions that take images or samplers, see RESOURCE_FUNCTIONS and IMAGE_ATOMICS
    #insert #run -> string {
       builder: String_Builder;
 
@@ -372,32 +372,48 @@ END, SWIZZLE_NAME, INTRINSIC_NOTE_NAME);
          }
       }
 
-      for RESOURCE_FUNCTIONS {
-         intrinsicParameters: [..] string;
-         macroParameters:     [..] string;
-         callArguments:       [..] string;
-         for resource: it.resources {
-            name, typeName, heap := GetHeapResourceInfo(resource);
-            array_add(*intrinsicParameters, sprint("%: %", name, typeName));
-            array_add(*macroParameters, sprint("%Index: u32", name));
-            array_add(*callArguments, sprint("%.%[%Index]", INTRINSICS_VARIABLE_NAME, heap, name));
+      // macroParameters are the parameters of the macro after the resources, they only differ from parameters in the $ of a constant
+      Declare :: (builder: *String_Builder, name: string, resources: [] HeapResource, parameters: string, macroParameters: string, returnType: string) {
+         intrinsicParameterList: [..] string;
+         macroParameterList:     [..] string;
+         callArguments:          [..] string;
+         for resource: resources {
+            resourceName, typeName, heap := GetHeapResourceInfo(resource);
+            array_add(*intrinsicParameterList, sprint("%: %", resourceName, typeName));
+            array_add(*macroParameterList, sprint("%Index: u32", resourceName));
+            array_add(*callArguments, sprint("%.%[%Index]", INTRINSICS_VARIABLE_NAME, heap, resourceName));
          }
 
-         if (it.parameters) {
-            array_add(*intrinsicParameters, it.parameters);
-            array_add(*macroParameters, it.parameters);
-            ArgumentNames(it.parameters, *callArguments);
+         if (parameters) {
+            array_add(*intrinsicParameterList, parameters);
+            array_add(*macroParameterList, macroParameters);
+            ArgumentNames(parameters, *callArguments);
          }
 
          // texture :: (image: __Image__, sampler: __Sampler__, uv: f32x2) -> f32x4 { result: f32x4; return result; } @intrinsic
          // texture :: (imageIndex: u32, samplerIndex: u32, uv: f32x2) -> f32x4 #expand { return texture(spirvIntrinsics.images[imageIndex], spirvIntrinsics.samplers[samplerIndex], uv); }
-         call := sprint("%(%)", it.name, join(..callArguments, ", "));
-         if (it.returnType) {
-            print_to_builder(*builder, "% :: (%) -> % { result: %; return result; } @%\n", it.name, join(..intrinsicParameters, ", "), it.returnType, it.returnType, INTRINSIC_NOTE_NAME);
-            print_to_builder(*builder, "% :: (%) -> % #expand { return %; }\n", it.name, join(..macroParameters, ", "), it.returnType, call);
+         call := sprint("%(%)", name, join(..callArguments, ", "));
+         if (returnType) {
+            print_to_builder(builder, "% :: (%) -> % { result: %; return result; } @%\n", name, join(..intrinsicParameterList, ", "), returnType, returnType, INTRINSIC_NOTE_NAME);
+            print_to_builder(builder, "% :: (%) -> % #expand { return %; }\n", name, join(..macroParameterList, ", "), returnType, call);
          } else {
-            print_to_builder(*builder, "% :: (%) { } @%\n", it.name, join(..intrinsicParameters, ", "), INTRINSIC_NOTE_NAME);
-            print_to_builder(*builder, "% :: (%) #expand { %; }\n", it.name, join(..macroParameters, ", "), call);
+            print_to_builder(builder, "% :: (%) { } @%\n", name, join(..intrinsicParameterList, ", "), INTRINSIC_NOTE_NAME);
+            print_to_builder(builder, "% :: (%) #expand { %; }\n", name, join(..macroParameterList, ", "), call);
+         }
+      }
+
+      for RESOURCE_FUNCTIONS  Declare(*builder, it.name, it.resources, it.parameters, it.parameters, it.returnType);
+
+      // the atomics on storage images, see IMAGE_ATOMICS. semantics has to be a constant, so the macro needs the $ to give it to the intrinsic as one
+      for atomic: IMAGE_ATOMICS {
+         for type: atomic.types {
+            values := sprint("value: %, ", type);
+            if (atomic.atomic == ATOMIC_LOAD_FUNCTION_NAME)              values = "";
+            if (atomic.atomic == ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME)  values = sprint("comparator: %, value: %, ", type, type);
+
+            parameters      := sprint("coordinate: s32x2, %semantics := MemorySemantics.Relaxed", values);
+            macroParameters := sprint("coordinate: s32x2, %$semantics := MemorySemantics.Relaxed", values);
+            Declare(*builder, atomic.name, .[.Image], parameters, macroParameters, ifx atomic.atomic == ATOMIC_STORE_FUNCTION_NAME then "" else type);
          }
       }
 
@@ -660,6 +676,37 @@ RESOURCE_FUNCTIONS :: ResourceFunction.[
    .{ IMAGE_READ_INT_FUNCTION_NAME,       .[.Image], "coordinate: s32x2",               "s32x4", ._2D, .Read },
    .{ IMAGE_READ_UINT_FUNCTION_NAME,      .[.Image], "coordinate: s32x2",               "u32x4", ._2D, .Read },
    .{ IMAGE_SIZE_FUNCTION_NAME,           .[.Image], "",                                "s32x2", ._2D, .StorageSize },
+];
+
+//
+// atomics on a texel of a 2D storage image. they are the atomics on pointers (AtomicAdd...) with an image and a coordinate instead of the pointer,
+// and they are declared twice like RESOURCE_FUNCTIONS:
+//    previous := ImageAtomicAdd(images[data.image], coordinate, count);
+//    previous := ImageAtomicAdd(imageIndex, coordinate, (1).(u32));
+// the type of the value has to match the format of the image: s32 for R32_SINT, u32 for R32_UINT, s64 for R64_SINT, u64 for R64_UINT, f32 for R32_SFLOAT. the compiler cant check it.
+// load doesnt take a value that could choose the overload, so its type is in its name.
+//
+ImageAtomic :: struct {
+   name:    string;
+   atomic:  string;     // the atomic on pointers that does the same
+   types:   [] string;  // an overload for each one
+}
+
+IMAGE_ATOMICS :: ImageAtomic.[
+   .{ IMAGE_ATOMIC_LOAD_FUNCTION_NAME,             ATOMIC_LOAD_FUNCTION_NAME,             .["f32"] },
+   .{ IMAGE_ATOMIC_LOAD_INT_FUNCTION_NAME,         ATOMIC_LOAD_FUNCTION_NAME,             .["s32"] },
+   .{ IMAGE_ATOMIC_LOAD_UINT_FUNCTION_NAME,        ATOMIC_LOAD_FUNCTION_NAME,             .["u32"] },
+   .{ IMAGE_ATOMIC_LOAD_INT64_FUNCTION_NAME,       ATOMIC_LOAD_FUNCTION_NAME,             .["s64"] },
+   .{ IMAGE_ATOMIC_LOAD_UINT64_FUNCTION_NAME,      ATOMIC_LOAD_FUNCTION_NAME,             .["u64"] },
+   .{ IMAGE_ATOMIC_STORE_FUNCTION_NAME,            ATOMIC_STORE_FUNCTION_NAME,            .["s32", "u32", "s64", "u64", "f32"] },
+   .{ IMAGE_ATOMIC_ADD_FUNCTION_NAME,              ATOMIC_ADD_FUNCTION_NAME,              .["s32", "u32", "s64", "u64", "f32"] },
+   .{ IMAGE_ATOMIC_MIN_FUNCTION_NAME,              ATOMIC_MIN_FUNCTION_NAME,              .["s32", "u32", "s64", "u64", "f32"] },
+   .{ IMAGE_ATOMIC_MAX_FUNCTION_NAME,              ATOMIC_MAX_FUNCTION_NAME,              .["s32", "u32", "s64", "u64", "f32"] },
+   .{ IMAGE_ATOMIC_AND_FUNCTION_NAME,              ATOMIC_AND_FUNCTION_NAME,              .["s32", "u32", "s64", "u64"] },
+   .{ IMAGE_ATOMIC_OR_FUNCTION_NAME,               ATOMIC_OR_FUNCTION_NAME,               .["s32", "u32", "s64", "u64"] },
+   .{ IMAGE_ATOMIC_XOR_FUNCTION_NAME,              ATOMIC_XOR_FUNCTION_NAME,              .["s32", "u32", "s64", "u64"] },
+   .{ IMAGE_ATOMIC_EXCHANGE_FUNCTION_NAME,         ATOMIC_EXCHANGE_FUNCTION_NAME,         .["s32", "u32", "s64", "u64", "f32"] },
+   .{ IMAGE_ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME, ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME, .["s32", "u32", "s64", "u64"] },
 ];
 
 // the parameter of the intrinsic that takes the resource, and the heap the resource is in
@@ -1278,6 +1325,20 @@ ATOMIC_OR_FUNCTION_NAME                   :: "AtomicOr";
 ATOMIC_XOR_FUNCTION_NAME                  :: "AtomicXor";
 ATOMIC_EXCHANGE_FUNCTION_NAME             :: "AtomicExchange";
 ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME     :: "AtomicCompareExchange";
+IMAGE_ATOMIC_LOAD_FUNCTION_NAME           :: "ImageAtomicLoad";
+IMAGE_ATOMIC_LOAD_INT_FUNCTION_NAME       :: "ImageAtomicLoadi";
+IMAGE_ATOMIC_LOAD_UINT_FUNCTION_NAME      :: "ImageAtomicLoadu";
+IMAGE_ATOMIC_LOAD_INT64_FUNCTION_NAME     :: "ImageAtomicLoadi64";
+IMAGE_ATOMIC_LOAD_UINT64_FUNCTION_NAME    :: "ImageAtomicLoadu64";
+IMAGE_ATOMIC_STORE_FUNCTION_NAME          :: "ImageAtomicStore";
+IMAGE_ATOMIC_ADD_FUNCTION_NAME            :: "ImageAtomicAdd";
+IMAGE_ATOMIC_MIN_FUNCTION_NAME            :: "ImageAtomicMin";
+IMAGE_ATOMIC_MAX_FUNCTION_NAME            :: "ImageAtomicMax";
+IMAGE_ATOMIC_AND_FUNCTION_NAME            :: "ImageAtomicAnd";
+IMAGE_ATOMIC_OR_FUNCTION_NAME             :: "ImageAtomicOr";
+IMAGE_ATOMIC_XOR_FUNCTION_NAME            :: "ImageAtomicXor";
+IMAGE_ATOMIC_EXCHANGE_FUNCTION_NAME       :: "ImageAtomicExchange";
+IMAGE_ATOMIC_COMPARE_EXCHANGE_FUNCTION_NAME :: "ImageAtomicCompareExchange";
 
 // qualifiers
 FUNCTION_QUALIFIER                        :: "function";
