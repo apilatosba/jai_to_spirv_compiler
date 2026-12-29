@@ -161,6 +161,23 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
       case "acosh";        return Componentwise("log(x + sqrt(cast(float64) x * x - 1))");
       case "atanh";        return Componentwise("log((1 + cast(float64) x) / (1 - cast(float64) x)) / 2");
       case "ldexp";        return Componentwise("ldexp(cast(float64) x, exponent)");
+
+      // two values: "a: f32x2; b: s32x2; a.x, b.x = CpuFrexp(x.x); a.y, b.y = CpuFrexp(x.y); return a, b;"
+      case "modf"; #through;
+      case "frexp"; {
+         function := ifx name == "modf" then "CpuModf" else "CpuFrexp";
+         type := parameters[0].type;
+         _, count := VectorShape(type);
+         if (count == 1) return tprint("a, b := %(x); return a, b;", function);
+
+         builder: String_Builder;
+         builder.allocator = temp;
+         print_to_builder(*builder, "a: %; b: %;", type, ifx name == "modf" then type else tprint("s32x%", count));
+         for 0..count - 1  print_to_builder(*builder, " a.%1, b.%1 = %2(x.%1);", VECTOR_COMPONENT_NAMES[it], function);
+         append(*builder, " return a, b;");
+         return builder_to_string(*builder);
+      }
+
       case "exp2";         return Componentwise("pow(cast(float64) 2, cast(float64) x)");
       case "log2";         return Componentwise("log(cast(float64) x) / log(cast(float64) 2)");
       case "abs";          return Componentwise("ifx x <= 0 then 0 - x else x");
@@ -329,6 +346,17 @@ CpuRoundEven :: (x: float64) -> float64 {
 
 CpuTrunc :: (x: float64) -> float64 {
    return ifx x < 0 then ceil(x) else floor(x);
+}
+
+CpuModf :: (x: f32) -> f32, f32 {
+   whole := cast(f32) CpuTrunc(x);
+   return x - whole, whole;
+}
+
+CpuFrexp :: (x: f32) -> f32, s32 {
+   if (x == 0) return x, 0; // frexp of the Math module never returns for 0
+   mantissa, exponent := frexp(cast(float64) x);
+   return cast(f32) mantissa, exponent;
 }
 
 // the sign of the left operand, like FRem and like % on integers in jai

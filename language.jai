@@ -908,6 +908,9 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "log",         UNARY_FLOAT, .Log,         .Bad,    .Bad,    .Nop, false },
    .{ "log2",        UNARY_FLOAT, .Log2,        .Bad,    .Bad,    .Nop, false },
    .{ "ldexp",       .[.{ "(x: T, exponent: S) -> T", FLOATS }], .Ldexp, .Bad, .Bad, .Nop, false }, // x * exp2(exponent)
+   // these return two values. the value of the call in an expression is the first one
+   .{ "modf",        .[.{ "(x: T) -> (fraction: T, whole: T)", FLOATS }],    .ModfStruct,  .Bad, .Bad, .Nop, false }, // both have the sign of x. frac(x) is never negative
+   .{ "frexp",       .[.{ "(x: T) -> (mantissa: T, exponent: S)", FLOATS }], .FrexpStruct, .Bad, .Bad, .Nop, false }, // x is ldexp(mantissa, exponent). the mantissa is 0 or in [0.5, 1), with the sign of x
    .{ "abs",         .[.{ "(x: T) -> T", FLOATS }, .{ "(x: T) -> T", SIGNED_INTEGERS }], .FAbs,  .SAbs,  .Bad, .Nop, false },
    .{ "sign",        .[.{ "(x: T) -> T", FLOATS }, .{ "(x: T) -> T", SIGNED_INTEGERS }], .FSign, .SSign, .Bad, .Nop, false },
    .{ "floor",       UNARY_FLOAT, .Floor,       .Bad,    .Bad,    .Nop, false },

@@ -1,4 +1,4 @@
-// the hyperbolic functions, ldexp, outerproduct and dot of integers
+// the hyperbolic functions, ldexp, modf, frexp, outerproduct and dot of integers
 
 #scope_file
 
@@ -60,4 +60,47 @@ Math_IntegerDot :: (data: *TestData) {
       Out(data, dot(s32x3.{ data.big, it, data.small }, s32x3.{ it, 1, n }));
       Out(data, dot(u32x3.{ data.ubig, u, data.ubig }, u32x3.{ u, 2, data.ubig }));
    }
+} @gputest
+
+Math_Modf :: (data: *TestData) {
+   using spirvIntrinsics;
+   for data.f {
+      fraction, whole := modf(it * 1.75 - 5);
+      OutF(data, fraction);
+      OutF(data, whole);
+      OutF(data, modf(-it)); // the first value
+   }
+
+   v := f32x3.{ data.f[7], -data.f[5], data.f[4] };
+   fractions, wholes := modf(v);
+   MOut(data, fractions);
+   MOut(data, wholes);
+
+   // to variables that exist, and only the first value
+   p := cast(*f32x2) data.memory;
+   w: f32x2;
+   p.*, w = modf(f32x2.{ data.f[3], -data.f[11] });
+   MOut(data, p.*);
+   MOut(data, w);
+   only := modf(f32x4.{ data.f[1], data.f[2], -data.f[3], data.f[4] });
+   MOut(data, only);
+} @gputest
+
+Math_Frexp :: (data: *TestData) {
+   using spirvIntrinsics;
+   for data.f {
+      x := (it - 2) * 13; // 0 too
+      mantissa, exponent := frexp(x);
+      OutF(data, mantissa);
+      Out(data, exponent);
+      Out(data, ldexp(mantissa, exponent) == x);
+      m, e := frexp(it * 0.001);
+      OutF(data, m);
+      Out(data, e);
+   }
+
+   mantissas, exponents := frexp(f32x4.{ data.f[1], -data.f[2], data.f[0], data.f[15] * 1000000 });
+   MOut(data, mantissas);
+   Out(data, exponents.x); Out(data, exponents.y); Out(data, exponents.z); Out(data, exponents.w);
+   MOut(data, frexp(f32x2.{ data.f[5], data.f[9] }));
 } @gputest

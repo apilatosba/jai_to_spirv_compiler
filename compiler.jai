@@ -665,7 +665,6 @@ GetMathIntrinsic :: (name: string) -> *MathIntrinsic {
 
 GenerateMathIntrinsic :: (data: *CompilationData, intrinsic: *MathIntrinsic, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, spirvType: **Type_Info) -> SSAId {
    procedureType := cast(*Type_Info_Procedure) header.type;
-   assert(procedureType.return_types.count == 1);
    resultType := procedureType.return_types[0];
    resultInfo, resultIsNumeric := GetNumericInfo(resultType);
 
@@ -700,8 +699,11 @@ GenerateMathIntrinsic :: (data: *CompilationData, intrinsic: *MathIntrinsic, cpc
       array_add(*arguments, zero, one);
    }
 
+   // modf and frexp return a struct of the two values, like a procedure with more than one return value (see GetMultipleReturnType)
+   returnsStruct := procedureType.return_types.count > 1;
+
    resultSSAId := GetNextSSAId(data);
-   resultTypeSSAId := GetSSAId(data, .{ type = ._Type, _type = resultType });
+   resultTypeSSAId := GetSSAId(data, .{ type = ._Type, _type = ifx returnsStruct then GetMultipleReturnType(procedureType) else resultType });
    operands: [..] Any;
    operands.allocator = temp;
 
@@ -755,6 +757,10 @@ GenerateMathIntrinsic :: (data: *CompilationData, intrinsic: *MathIntrinsic, cpc
    }
 
    spirvType.* = resultType;
+   if (returnsStruct) {
+      table_set(*data.multipleReturnValues, cpc, resultSSAId);
+      return EmitCompositeExtract(data, function, .{ type = ._Type, _type = resultType }, resultSSAId, .[0]);
+   }
    return resultSSAId;
 }
 
