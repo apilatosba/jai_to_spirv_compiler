@@ -5213,6 +5213,18 @@ TestStorageImageOffsetReadWrite :: (data: *TestTextureData) {
    ImageWrite(cast(u32) data.storage, coordinate, ImageRead(cast(u32) data.storage, coordinate));
 } @compute @8_8
 
+// signed and unsigned integer images, by the heap and by the index in it. the type of the texel is the type of the image
+TestStorageImageIntegers :: (data: *TestTextureData) {
+   using spirvIntrinsics;
+   coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
+   signed := ImageReadi(images[data.storage], coordinate);
+   ImageWrite(images[data.storage], coordinate, signed - 1);
+   unsigned := ImageReadu(cast(u32) data.image, coordinate);
+   ImageWrite(cast(u32) data.image, coordinate, unsigned + 1);
+   ImageWrite(images[data.image], coordinate, u32x4.{ 1, 0, 0, 0 });
+   data.count = signed.x + ImageReadi(cast(u32) data.storage, coordinate).y + cast(s32) ImageReadu(images[data.image], coordinate).z;
+} @compute @8_8
+
 TestStorageImageReadWrite :: (data: *TestTextureData) {
    using spirvIntrinsics;
    c := texturegrad(images[data.image], samplers[data.sampler], .{ 0, 0 }, .{ 0, 0 }, .{ 1, 1 });

@@ -652,8 +652,13 @@ RESOURCE_FUNCTIONS :: ResourceFunction.[
    .{ TEXTURE_SAMPLES_MS_FUNCTION_NAME,   .[.Image], "",                                "s32",   .MS, .Samples },
 
    // storage images. overloads determine the type of some stuff: the type of the texel of ImageWrite determines the sampled type of OpTypeImage.
+   // the type has to match the format of the image: f32x4 for float and normalized formats, s32x4 for _SINT, u32x4 for _UINT. the compiler cant check it.
    .{ IMAGE_WRITE_FUNCTION_NAME,          .[.Image], "coordinate: s32x2, texel: f32x4", "",      ._2D, .Write },
+   .{ IMAGE_WRITE_FUNCTION_NAME,          .[.Image], "coordinate: s32x2, texel: s32x4", "",      ._2D, .Write },
+   .{ IMAGE_WRITE_FUNCTION_NAME,          .[.Image], "coordinate: s32x2, texel: u32x4", "",      ._2D, .Write },
    .{ IMAGE_READ_FUNCTION_NAME,           .[.Image], "coordinate: s32x2",               "f32x4", ._2D, .Read },
+   .{ IMAGE_READ_INT_FUNCTION_NAME,       .[.Image], "coordinate: s32x2",               "s32x4", ._2D, .Read },
+   .{ IMAGE_READ_UINT_FUNCTION_NAME,      .[.Image], "coordinate: s32x2",               "u32x4", ._2D, .Read },
    .{ IMAGE_SIZE_FUNCTION_NAME,           .[.Image], "",                                "s32x2", ._2D, .StorageSize },
 ];
 
@@ -1247,6 +1252,8 @@ TEXEL_FETCH_INT_MS_FUNCTION_NAME          :: "texelfetchims";
 TEXTURE_SIZE_MS_FUNCTION_NAME             :: "texturesizems";
 TEXTURE_SAMPLES_MS_FUNCTION_NAME          :: "texturesamplesms";
 IMAGE_READ_FUNCTION_NAME                  :: "ImageRead";
+IMAGE_READ_INT_FUNCTION_NAME              :: "ImageReadi";
+IMAGE_READ_UINT_FUNCTION_NAME             :: "ImageReadu";
 IMAGE_SIZE_FUNCTION_NAME                  :: "ImageSize";
 COMPUTE_PIPELINE_PUSH_DATA_VARIABLE_NAME  :: "__compute_push_data__";
 TRACE_RAY_FUNCTION_NAME                   :: "TraceRay";

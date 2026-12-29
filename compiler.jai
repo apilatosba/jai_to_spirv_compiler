@@ -797,9 +797,9 @@ GenerateTextureFunction :: (data: *CompilationData, textureFunction: *ResourceFu
       assert(data.shaderType == .Fragment, "% only exists in fragment shaders (the lod is implicit). loc: %", name, GetLocationString(cpc));
    }
 
-   // the type of the image is what it is used as. the sampled type is the type of the components of what is read from it (texturei and texelfetchi read integers).
+   // the type of the image is what it is used as. the sampled type is the type of the components of what is read from it (texturei, texelfetchi, ImageReadi and ImageReadu read integers).
    sampledType := cast(*Type_Info) f32;
-   if (operation == .Sample || operation == .Fetch)  sampledType = GetScalarTypeOrVectorElementType(resultType);
+   if (operation == .Sample || operation == .Fetch || operation == .Read)  sampledType = GetScalarTypeOrVectorElementType(resultType);
 
    dimensionality := SpvDim._2D;
    if (kind == ._3D)    dimensionality = ._3D;
