@@ -203,6 +203,35 @@ Images_DrefGatherCube :: (data: *ImageTestData) {
    ExpectAll(data, right);
 } @imagetest
 
+// two cubes, the layers 6 to 11 are the faces of the second one
+Images_CubeArray :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   if (data.stage != 2) return;
+
+   texel := GatherTexel(xx localinvocationindex);
+   right := true;
+   for cube: 0..1  for face: 0..5 {
+      layer := cast(s32) (cube * 6 + face);
+      direction := CubeDirection(xx face, GatherUv(texel));
+      for i: 0..15  if (any(ImageDrefGatherCubeArray(images[IMAGE_DEPTH_CUBE_ARRAY], samplers[SAMPLER_DEPTH_LESS], direction, xx cube, Reference(xx i)) != ExpectedGather(texel, layer, Reference(xx i))))  right = false;
+
+      // the middle of the texel
+      depth  := TestDepth(texel.x, texel.y, layer);
+      center := CubeDirection(xx face, (vectorcast(f32x2, texel) + 0.5) / IMAGE_SIZE);
+      if (ImageSampleLodCubeArray(images[IMAGE_DEPTH_CUBE_ARRAY], samplers[SAMPLER_NEAREST], center, xx cube, 0).x != depth)  right = false;
+      if (ImageSampleDrefLodCubeArray(IMAGE_DEPTH_CUBE_ARRAY, SAMPLER_DEPTH_LESS, center, xx cube, depth - 0.01, 0) != 1)  right = false;
+      if (ImageSampleDrefLodCubeArray(IMAGE_DEPTH_CUBE_ARRAY, SAMPLER_DEPTH_LESS, center, xx cube, depth + 0.01, 0) != 0)  right = false;
+   }
+   ExpectAll(data, right);
+
+   if (localinvocationindex != 0) return;
+   size := ImageQuerySizeLodCubeArray(images[IMAGE_DEPTH_CUBE_ARRAY], 0);
+   Expect(data, size.x, IMAGE_SIZE);
+   Expect(data, size.y, IMAGE_SIZE);
+   Expect(data, size.z, 2);
+   Expect(data, ImageQueryLevelsCubeArray(images[IMAGE_DEPTH_CUBE_ARRAY]), 1);
+} @imagetest
+
 Images_QueryLodInCompute :: (data: *ImageTestData) {
    using spirvIntrinsics;
    lod := ImageQueryLod(images[0], samplers[0], .{ 0.5, 0.5 });

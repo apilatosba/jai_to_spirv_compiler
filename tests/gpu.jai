@@ -94,6 +94,7 @@ InitializeGpu :: (deviceIndex: int) {
       storageBuffer16BitAccess = 1,
    };
    features: VkPhysicalDeviceFeatures = .{
+      imageCubeArray = 1,
       shaderInt64 = 1,
       shaderInt16 = 1,
       shaderFloat64 = 1,
@@ -233,35 +234,36 @@ Run :: (spirv: string, address: u64) -> bool {
 // what the @imagetest cases use, their indices in the heaps are in data.jai:
 //    one storage image for each of IMAGE_FORMATS
 //    the depth image, once for each of DEPTH_VIEWS. depths is what is in it: x first, then y, then the layer
-//    a sampler that compares, the result is 1 if reference < depth
+//    for each of KIND_IMAGES an R32_SINT storage image, and an R32G32B32A32_SFLOAT one as a storage image and as a sampled image
+//    a sampler that compares, the result is 1 if reference < depth, and one that doesnt
 CreateImages :: (depths: [] float32) {
    heapProperties: VkPhysicalDeviceDescriptorHeapPropertiesEXT;
    properties: VkPhysicalDeviceProperties2 = .{ pNext = *heapProperties };
    vkGetPhysicalDeviceProperties2(physicalDevice, *properties);
    {
       using heapProperties;
-      resourceHeap = CreateHeap(IMAGE_FORMATS.count + DEPTH_VIEWS.count, imageDescriptorSize, imageDescriptorAlignment, resourceHeapAlignment, minResourceHeapReservedRange);
-      samplerHeap  = CreateHeap(1, samplerDescriptorSize, samplerDescriptorAlignment, samplerHeapAlignment, minSamplerHeapReservedRange);
+      resourceHeap = CreateHeap(IMAGE_FORMATS.count + DEPTH_VIEWS.count + KIND_IMAGES.count * 3, imageDescriptorSize, imageDescriptorAlignment, resourceHeapAlignment, minResourceHeapReservedRange);
+      samplerHeap  = CreateHeap(2, samplerDescriptorSize, samplerDescriptorAlignment, samplerHeapAlignment, minSamplerHeapReservedRange);
    }
 
    BeginCommands();
 
    for IMAGE_FORMATS {
-      image := CreateImage(it, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+      image := CreateImage(it, VK_IMAGE_TYPE_2D, .{ IMAGE_SIZE, IMAGE_SIZE, 1 }, 1, VK_IMAGE_USAGE_STORAGE_BIT);
       ChangeLayout(image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
       WriteImageDescriptor(it_index, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, image, it, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1);
    }
 
-   // the depth image. a cube map is 6 layers
+   // the depth image. a cube map is 6 layers, there are two of them
    {
-      assert(depths.count == IMAGE_SIZE * IMAGE_SIZE * 6, "depths.count: %", depths.count);
+      assert(depths.count == IMAGE_SIZE * IMAGE_SIZE * 12, "depths.count: %", depths.count);
       upload, gpuAddress, buffer := AllocateGpuMemory(depths.count * size_of(float32));
       memcpy(upload, depths.data, depths.count * size_of(float32));
 
-      image := CreateImage(VK_FORMAT_D32_SFLOAT, 6, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT);
+      image := CreateImage(VK_FORMAT_D32_SFLOAT, VK_IMAGE_TYPE_2D, .{ IMAGE_SIZE, IMAGE_SIZE, 1 }, 12, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT);
       ChangeLayout(image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
       region: VkBufferImageCopy = .{
-         imageSubresource = .{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 6 },
+         imageSubresource = .{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 12 },
          imageExtent = .{ IMAGE_SIZE, IMAGE_SIZE, 1 },
       };
       vkCmdCopyBufferToImage(commandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, *region);
@@ -269,9 +271,21 @@ CreateImages :: (depths: [] float32) {
 
       for DEPTH_VIEWS {
          layers: u32 = 6;
-         if (it == VK_IMAGE_VIEW_TYPE_2D)  layers = 1;
+         if (it == VK_IMAGE_VIEW_TYPE_2D)          layers = 1;
+         if (it == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)  layers = 12;
          WriteImageDescriptor(IMAGE_FORMATS.count + it_index, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, image, VK_FORMAT_D32_SFLOAT, it, VK_IMAGE_ASPECT_DEPTH_BIT, layers);
       }
+   }
+
+   for kind: KIND_IMAGES {
+      index := IMAGE_FORMATS.count + DEPTH_VIEWS.count + it_index * 3;
+      integers := CreateImage(VK_FORMAT_R32_SINT, kind.type, kind.extent, kind.layers, VK_IMAGE_USAGE_STORAGE_BIT);
+      floats   := CreateImage(VK_FORMAT_R32G32B32A32_SFLOAT, kind.type, kind.extent, kind.layers, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+      ChangeLayout(integers, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+      ChangeLayout(floats,   VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+      WriteImageDescriptor(index,     VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, integers, VK_FORMAT_R32_SINT,            kind.viewType, VK_IMAGE_ASPECT_COLOR_BIT, kind.layers);
+      WriteImageDescriptor(index + 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, floats,   VK_FORMAT_R32G32B32A32_SFLOAT, kind.viewType, VK_IMAGE_ASPECT_COLOR_BIT, kind.layers);
+      WriteImageDescriptor(index + 2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, floats,   VK_FORMAT_R32G32B32A32_SFLOAT, kind.viewType, VK_IMAGE_ASPECT_COLOR_BIT, kind.layers);
    }
 
    ok := SubmitCommands();
@@ -287,6 +301,10 @@ CreateImages :: (depths: [] float32) {
       compareOp = VK_COMPARE_OP_LESS,
    };
    range := GetDescriptor(samplerHeap, 0);
+   Check(vkWriteSamplerDescriptorsEXT(device, 1, *samplerInfo, *range));
+
+   samplerInfo.compareEnable = 0;
+   range = GetDescriptor(samplerHeap, 1);
    Check(vkWriteSamplerDescriptorsEXT(device, 1, *samplerInfo, *range));
 }
 
@@ -304,7 +322,16 @@ IMAGE_FORMATS  :: VkFormat.[
    VK_FORMAT_R32G32B32A32_UINT,
    VK_FORMAT_R8G8B8A8_UNORM,
 ];
-DEPTH_VIEWS    :: VkImageViewType.[VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_CUBE];
+
+// the sizes are all different, so a size that is in the wrong order is wrong
+KindImage :: struct { type: VkImageType; viewType: VkImageViewType; extent: VkExtent3D; layers: u32; }
+KIND_IMAGES    :: KindImage.[
+   .{ VK_IMAGE_TYPE_1D, VK_IMAGE_VIEW_TYPE_1D,       .{ 100, 1, 1 },  1 },
+   .{ VK_IMAGE_TYPE_3D, VK_IMAGE_VIEW_TYPE_3D,       .{ 32, 16, 8 },  1 },
+   .{ VK_IMAGE_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, .{ 32, 16, 1 },  5 },
+];
+
+DEPTH_VIEWS    :: VkImageViewType.[VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY];
 
 DescriptorHeap :: struct {
    cpu:              *void;
@@ -350,12 +377,12 @@ BindHeaps :: () {
    vkCmdBindSamplerHeapEXT(commandBuffer, *samplers);
 }
 
-CreateImage :: (format: VkFormat, layers: u32, usage: VkImageUsageFlagBits, flags: VkImageCreateFlagBits = 0) -> VkImage {
+CreateImage :: (format: VkFormat, type: VkImageType, extent: VkExtent3D, layers: u32, usage: VkImageUsageFlagBits, flags: VkImageCreateFlagBits = 0) -> VkImage {
    imageInfo: VkImageCreateInfo = .{
       flags = flags,
-      imageType = VK_IMAGE_TYPE_2D,
+      imageType = type,
       format = format,
-      extent = .{ IMAGE_SIZE, IMAGE_SIZE, 1 },
+      extent = extent,
       mipLevels = 1,
       arrayLayers = layers,
       samples = VK_SAMPLE_COUNT_1_BIT,
@@ -368,9 +395,9 @@ CreateImage :: (format: VkFormat, layers: u32, usage: VkImageUsageFlagBits, flag
 
    requirements: VkMemoryRequirements;
    vkGetImageMemoryRequirements(device, image, *requirements);
-   type: u32 = 0; // any memory type that the image can be in
-   while ((requirements.memoryTypeBits >> type) & 1) == 0  type += 1;
-   allocateInfo: VkMemoryAllocateInfo = .{ allocationSize = requirements.size, memoryTypeIndex = type };
+   memoryType: u32 = 0; // any memory type that the image can be in
+   while ((requirements.memoryTypeBits >> memoryType) & 1) == 0  memoryType += 1;
+   allocateInfo: VkMemoryAllocateInfo = .{ allocationSize = requirements.size, memoryTypeIndex = memoryType };
    memory: VkDeviceMemory;
    Check(vkAllocateMemory(device, *allocateInfo, null, *memory));
    Check(vkBindImageMemory(device, image, memory, 0));

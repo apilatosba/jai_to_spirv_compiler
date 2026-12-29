@@ -76,13 +76,27 @@ IMAGE_R32G32B32A32_SINT:   u32 : 6;
 IMAGE_R32G32B32A32_UINT:   u32 : 7;
 IMAGE_R8G8B8A8_UNORM:      u32 : 8;
 
-// the depth image as 2D (layer 0), 2D array and cube. it is a sampled image of 6 layers, TestDepth is what is in it. the order is the order of DEPTH_VIEWS in gpu.jai
+// the depth image as 2D (layer 0), 2D array, cube (both the first 6 layers) and array of 2 cubes. it is a sampled image of 12 layers, TestDepth is what is in it. the order is the order of DEPTH_VIEWS in gpu.jai
 IMAGE_DEPTH:               u32 : 9;
 IMAGE_DEPTH_ARRAY:         u32 : 10;
 IMAGE_DEPTH_CUBE:          u32 : 11;
+IMAGE_DEPTH_CUBE_ARRAY:    u32 : 12;
 
-// the index of the sampler in its heap. the result of its compare is 1 if reference < depth
+// the images that are not 2D: 1D with 100 texels, 3D with 32 x 16 x 8, and 2D array with 32 x 16 and 5 layers. the order is the order of KIND_IMAGES in gpu.jai.
+// the SAMPLED ones are the same images as the R32G32B32A32_SFLOAT ones, as sampled images
+IMAGE_1D_R32_SINT:         u32 : 13;
+IMAGE_1D_FLOAT:            u32 : 14;
+IMAGE_1D_SAMPLED:          u32 : 15;
+IMAGE_3D_R32_SINT:         u32 : 16;
+IMAGE_3D_FLOAT:            u32 : 17;
+IMAGE_3D_SAMPLED:          u32 : 18;
+IMAGE_ARRAY_R32_SINT:      u32 : 19;
+IMAGE_ARRAY_FLOAT:         u32 : 20;
+IMAGE_ARRAY_SAMPLED:       u32 : 21;
+
+// the indices of the samplers in their heap. the result of the compare is 1 if reference < depth. both are nearest and clamp
 SAMPLER_DEPTH_LESS:        u32 : 0;
+SAMPLER_NEAREST:           u32 : 1;
 
 IMAGE_SIZE :: 64;
 

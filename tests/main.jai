@@ -85,7 +85,7 @@ RunImageCases :: () -> failures: int {
    if (IMAGE_CASES.count == 0) return 0;
 
    depths: [..] f32;
-   for layer: 0..5  for y: 0..IMAGE_SIZE - 1  for x: 0..IMAGE_SIZE - 1  array_add(*depths, TestDepth(xx x, xx y, xx layer));
+   for layer: 0..11  for y: 0..IMAGE_SIZE - 1  for x: 0..IMAGE_SIZE - 1  array_add(*depths, TestDepth(xx x, xx y, xx layer));
    Gpu.CreateImages(depths);
    memory, gpuAddress := Gpu.AllocateGpuMemory(size_of(ImageTestData));
    data := cast(*ImageTestData) memory;

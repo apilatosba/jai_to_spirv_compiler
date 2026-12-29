@@ -20,6 +20,7 @@
 #load "cases/vector_comparisons.jai";
 #load "cases/images.jai";
 #load "cases/image_atomics.jai";
+#load "cases/image_kinds.jai";
 #load "cases/bit_fields.jai";
 #load "cases/math.jai";
 

@@ -778,12 +778,47 @@ Broadcast :: (data: *CompilationData, b: *BuilderType, scalarSSAId: SSAId, vecto
    return resultSSAId;
 }
 
+// the type of an image is what it is used as
+MakeImageType :: (data: *CompilationData, kind: ImageKind, sampledType: *Type_Info, isStorage: bool, isDepth := false, format := SpvImageFormat.Unknown) -> *TypeInfoImage {
+   dimensionality := SpvDim._2D;
+   if kind == {
+      case ._1D;
+         dimensionality = ._1D;
+         RequireCapability(data, ifx isStorage then SpvCapability.Image1D else .Sampled1D);
+      case ._3D;     dimensionality = ._3D;
+      case .Cube;    dimensionality = .Cube;
+      case .CubeArray;
+         dimensionality = .Cube;
+         RequireCapability(data, .SampledCubeArray); // a storage image is a 2D array instead
+   }
+
+   imageType := New(TypeInfoImage);
+   imageType.* = .{
+      sampledType       = sampledType,
+      dimensionality    = dimensionality,
+      depth             = xx isDepth, // maybe use 2 idk. in texture functions i have seperate overloads for depth i think, but for this (ImageWrite) idk.    - apila, 11/09/26
+      arrayed           = xx (kind == .Array || kind == .CubeArray),
+      ms                = xx (kind == .MS),
+      sampled           = ifx isStorage then 2 else 1,
+      imageFormat       = format,
+   };
+   return imageType;
+}
+
+// the coordinate of an array is two arguments, the uv (or the direction) and the layer. in spirv they are one vector
+AddLayerToCoordinate :: (data: *CompilationData, function: *BuilderType, coordinateSSAId: SSAId, layerSSAId: SSAId, type: *Type_Info) -> SSAId {
+   resultSSAId := GetNextSSAId(data);
+   WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .CompositeConstruct, GetSSAId(data, .{ type = ._Type, _type = type }), resultSSAId, coordinateSSAId, layerSSAId);
+   return resultSSAId;
+}
+
 // the functions of RESOURCE_FUNCTIONS that sample, fetch, read or query an image. the row says the kind of the image and what to do
 GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunction, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, spirvType: **Type_Info) -> SSAId {
    arguments := cpc.arguments_sorted;
    name := textureFunction.name;
    operation := textureFunction.operation;
    kind := textureFunction.kind;
+   if (operation == .Read)  kind = GetStorageImageKind(header);
    resultType := (cast(*Type_Info_Procedure) header.type).return_types[0];
    resultTypeSSAId := GetSSAId(data, .{ type = ._Type, _type = resultType });
    resultSSAId := GetNextSSAId(data);
@@ -794,14 +829,7 @@ GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunc
       return GenerateInstructions(data, arguments[index], caller.general, caller.function, caller.currentFunction, .{ spirvShouldHaveBeenType = header.arguments[index].type });
    }
 
-   // the coordinate of a 2D array is the uv and the layer, in spirv they are one vector
-   coordinateCount := ifx kind == .Array then 2 else 1;
-   CoordinateWithLayer :: (coordinateSSAId: SSAId, layerSSAId: SSAId, type: *Type_Info, caller := #scope_caller) -> SSAId #expand {
-      data := caller.data;
-      resultSSAId := GetNextSSAId(data);
-      WriteSingleInstructionIfReachable(caller.function, *data.isBlockReachable, .CompositeConstruct, GetSSAId(data, .{ type = ._Type, _type = type }), resultSSAId, coordinateSSAId, layerSSAId);
-      return resultSSAId;
-   }
+   coordinateCount := ifx kind == .Array || kind == .CubeArray then 2 else 1;
 
    isDepth   := operation == .Compare || operation == .CompareLod || operation == .CompareGather;
    isStorage := operation == .Read || operation == .StorageSize;
@@ -815,21 +843,7 @@ GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunc
    sampledType := cast(*Type_Info) f32;
    if (operation == .Sample || operation == .Fetch || operation == .Read)  sampledType = GetScalarTypeOrVectorElementType(resultType);
 
-   dimensionality := SpvDim._2D;
-   if (kind == ._3D)    dimensionality = ._3D;
-   if (kind == .Cube)   dimensionality = .Cube;
-
-   imageType := New(TypeInfoImage);
-   imageType.* = .{
-      sampledType       = sampledType,
-      dimensionality    = dimensionality,
-      depth             = xx isDepth,
-      arrayed           = xx (kind == .Array),
-      ms                = xx (kind == .MS),
-      sampled           = ifx isStorage then 2 else 1,
-      imageFormat       = .Unknown,
-   };
-
+   imageType := MakeImageType(data, kind, sampledType, isStorage, isDepth);
    imageSSAId := GenerateInstructions(data, arguments[0], general, function, currentFunction, .{ accessChainBaseArrayElementTypeIfImageHeap = imageType });
 
    if (usesSampler) {
@@ -847,7 +861,7 @@ GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunc
       }
 
       coordinateSSAId := operands[0];
-      if (kind == .Array && operation != .QueryLod)  coordinateSSAId = CoordinateWithLayer(operands[0], operands[1], cast(*Type_Info) f32x3);
+      if (coordinateCount == 2 && operation != .QueryLod)  coordinateSSAId = AddLayerToCoordinate(data, function, operands[0], operands[1], ifx kind == .CubeArray then cast(*Type_Info) f32x4 else cast(*Type_Info) f32x3);
       a := coordinateCount; // the first operand after the coordinate
 
       sampledImageType := New(TypeInfoSampledImage);
@@ -893,7 +907,7 @@ GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunc
    if operation == {
       case .Fetch;
          coordinateSSAId := Argument(1);
-         if (kind == .Array)  coordinateSSAId = CoordinateWithLayer(coordinateSSAId, Argument(2), cast(*Type_Info) s32x3);
+         if (kind == .Array)  coordinateSSAId = AddLayerToCoordinate(data, function, coordinateSSAId, Argument(2), cast(*Type_Info) s32x3);
          // a multisampled image has no lod, its operand is the index of the sample
          operandMask := ifx kind == .MS then SpvImageOperandsMask.SampleMask else .LodMask;
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageFetch, resultTypeSSAId, resultSSAId, imageSSAId, coordinateSSAId, operandMask, Argument(1 + coordinateCount));
@@ -914,7 +928,9 @@ GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunc
 
       case .Read;
          data.usesImageReadWithoutFormat = true;
-         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageRead, resultTypeSSAId, resultSSAId, imageSSAId, Argument(1));
+         coordinateSSAId := Argument(1);
+         if (kind == .Array)  coordinateSSAId = AddLayerToCoordinate(data, function, coordinateSSAId, Argument(2), cast(*Type_Info) s32x3);
+         WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageRead, resultTypeSSAId, resultSSAId, imageSSAId, coordinateSSAId);
 
       case .StorageSize;
          data.usesImageQuery = true;
@@ -926,8 +942,35 @@ GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunc
    return resultSSAId;
 }
 
+// ImageRead, ImageWrite and the atomics have an overload for 1D, 2D and 3D storage images, the coordinate says which one was called. the ones for 2D arrays (ImageReadArray...) are the only ones with a layer (see GetImageCoordinateParameters)
+GetStorageImageKind :: (header: *Code_Procedure_Header) -> ImageKind {
+   info := GetNumericInfo(header.arguments[1].type);
+   if (info.components == 1) return ._1D;
+   if (info.components == 3) return ._3D;
+   if (header.arguments.count > 2 && header.arguments[2].name == "layer") return .Array;
+   return ._2D;
+}
+
+// the type of the texel is the sampled type of the image
+GenerateImageWrite :: (data: *CompilationData, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header) {
+   arguments := cpc.arguments_sorted;
+   kind := GetStorageImageKind(header);
+   texelType := header.arguments[arguments.count - 1].type;
+   imageType := MakeImageType(data, kind, GetScalarTypeOrVectorElementType(texelType), isStorage = true);
+
+   operands: [4] SSAId; // the image, the coordinate (and the layer) and the texel
+   operands[0] = GenerateInstructions(data, arguments[0], general, function, currentFunction, .{ accessChainBaseArrayElementTypeIfImageHeap = imageType });
+   for 1..arguments.count - 1  operands[it] = GenerateInstructions(data, arguments[it], general, function, currentFunction, .{ spirvShouldHaveBeenType = header.arguments[it].type });
+
+   coordinateSSAId := operands[1];
+   if (kind == .Array)  coordinateSSAId = AddLayerToCoordinate(data, function, operands[1], operands[2], cast(*Type_Info) s32x3);
+
+   WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageWrite, operands[0], coordinateSSAId, operands[arguments.count - 1]);
+}
+
 GetImageAtomic :: (name: string) -> *ImageAtomic {
-   for * IMAGE_ATOMICS  if (it.name == name) return it;
+   if (!begins_with(name, "ImageAtomic")) return null;
+   for * IMAGE_ATOMICS  if (GetImageAtomicName(it.*, ._2D) == name || GetImageAtomicName(it.*, .Array) == name) return it;
    return null;
 }
 
@@ -935,9 +978,12 @@ GetImageAtomic :: (name: string) -> *ImageAtomic {
 GenerateImageAtomic :: (data: *CompilationData, imageAtomic: *ImageAtomic, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, spirvType: **Type_Info) -> SSAId {
    arguments := cpc.arguments_sorted;
 
+   kind := GetStorageImageKind(header);
+   firstOperand := ifx kind == .Array then 3 else 2; // after the image, the coordinate (and the layer)
+
    // load is the only one without a value, store is the only one that doesnt return it
    valueType: *Type_Info;
-   if (imageAtomic.atomic == ATOMIC_STORE_FUNCTION_NAME)  valueType = header.arguments[2].type;
+   if (imageAtomic.atomic == ATOMIC_STORE_FUNCTION_NAME)  valueType = header.arguments[firstOperand].type;
    else                                                   valueType = (cast(*Type_Info_Procedure) header.type).return_types[0];
 
    // the types are the ones in IMAGE_ATOMICS
@@ -951,19 +997,14 @@ GenerateImageAtomic :: (data: *CompilationData, imageAtomic: *ImageAtomic, cpc: 
       RequireExtension(data, "SPV_EXT_shader_image_int64");
    }
 
-   imageType := New(TypeInfoImage);
-   imageType.* = .{
-      sampledType       = valueType,
-      dimensionality    = ._2D,
-      depth             = 0,
-      arrayed           = 0,
-      ms                = 0,
-      sampled           = 2,
-      imageFormat       = format,
-   };
+   imageType := MakeImageType(data, kind, valueType, isStorage = true, format = format);
 
    imagePointerSSAId := GenerateInstructions(data, arguments[0], general, function, currentFunction, .{ isLValue = true, accessChainBaseArrayElementTypeIfImageHeap = imageType });
    coordinateSSAId   := GenerateInstructions(data, arguments[1], general, function, currentFunction, .{ spirvShouldHaveBeenType = header.arguments[1].type });
+   if (kind == .Array) {
+      layerSSAId := GenerateInstructions(data, arguments[2], general, function, currentFunction, .{ spirvShouldHaveBeenType = header.arguments[2].type });
+      coordinateSSAId = AddLayerToCoordinate(data, function, coordinateSSAId, layerSSAId, cast(*Type_Info) s32x3);
+   }
    sampleSSAId       := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = 0, bitSize = 32 } }); // it has to be 0, the image isnt multisampled
 
    texelPointerSSAId := GetNextSSAId(data);
@@ -979,7 +1020,7 @@ GenerateImageAtomic :: (data: *CompilationData, imageAtomic: *ImageAtomic, cpc: 
       sampleSSAId
    );
 
-   return GenerateAtomic(data, imageAtomic.atomic, imageAtomic.name, texelPointerSSAId, valueType, .Device, cpc, 2, general, function, currentFunction, spirvType);
+   return GenerateAtomic(data, imageAtomic.atomic, header.name, texelPointerSSAId, valueType, .Device, cpc, firstOperand, general, function, currentFunction, spirvType);
 }
 
 // the instruction of an atomic. atomic is its ATOMIC_*_FUNCTION_NAME and name is the name of the function that is called (ImageAtomicAdd is AtomicAdd). firstOperand is the index of the first argument after the ones that give the pointer: the values, and semantics is the last one
@@ -7416,9 +7457,13 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          RETURN(resultSSAId, resultSpirvType);
       }
 
-      // ImageSample, ImageFetch3D, ImageRead... (see RESOURCE_FUNCTIONS. ImageWrite is below)
+      // ImageSample, ImageFetch3D, ImageRead... (see RESOURCE_FUNCTIONS)
       resourceFunction := GetResourceFunction(identifierName);
-      if (resourceFunction != null && resourceFunction.operation != .Write) {
+      if (resourceFunction != null && resourceFunction.operation == .Write) {
+         GenerateImageWrite(data, cpc, header, general, function, currentFunction);
+         RETURN(0, null);
+      }
+      if (resourceFunction != null) {
          resultSpirvType: *Type_Info;
          resultSSAId := GenerateImageFunction(data, resourceFunction, cpc, header, general, function, currentFunction, *resultSpirvType);
          RETURN(resultSSAId, resultSpirvType);
@@ -7532,44 +7577,6 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          }
 
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .EmitMeshTasksEXT, .. operands);
-         RETURN(0, null);
-      }
-
-      case IMAGE_WRITE_FUNCTION_NAME; {
-         imageNode := arguments[0];
-
-         coordinateNode := arguments[1];
-         coordinateType := GetNodeType(header.arguments[1]);
-
-         texelNode := arguments[2];
-         texelType := GetNodeType(header.arguments[2]);
-
-         sampledType := GetScalarTypeOrVectorElementType(texelType);
-
-         imageType := New(TypeInfoImage);
-         imageType.* = .{
-            sampledType       = sampledType,
-            dimensionality    = ._2D,
-            depth             = 0, // maybe use 2 idk. in texture functions i have seperate overloads for depth i think, but for this idk.    - apila, 11/09/26
-            arrayed           = 0,
-            ms                = 0,
-            sampled           = 2,
-            imageFormat       = .Unknown,
-         };
-
-         imageSSAId        := GenerateInstructions(data, imageNode,      general, function, currentFunction, .{ accessChainBaseArrayElementTypeIfImageHeap = imageType });
-         coordinateSSAId   := GenerateInstructions(data, coordinateNode, general, function, currentFunction, .{ spirvShouldHaveBeenType = coordinateType });
-         texelSSAId        := GenerateInstructions(data, texelNode,      general, function, currentFunction, .{ spirvShouldHaveBeenType = texelType });
-
-         WriteSingleInstructionIfReachable(
-            function,
-            *data.isBlockReachable,
-            .ImageWrite,
-            imageSSAId,
-            coordinateSSAId,
-            texelSSAId
-         );
-
          RETURN(0, null);
       }
 

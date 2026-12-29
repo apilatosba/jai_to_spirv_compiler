@@ -5384,6 +5384,298 @@ TestImageAtomicsFloat :: (data: *TestImageAtomicsData) {
    data.f = f + ImageAtomicLoad(images[data.floating], coordinate) + ImageAtomicLoad(data.floating, coordinate);
 } @compute @8_8
 
+// the image functions on images that are not 2D. each kind is an image of its own
+TestImageKindsData :: struct {
+   result:  f32x4;
+   i:       s32x4;
+   u:       u32x4;
+   size:    s32x3;
+   f:       f32;
+   sampler: u32;
+   images:  [16] u32;
+}
+
+TestImage1D :: (v: TestOut, p: TestPrim, data: *TestImageKindsData) -> f32x4 {
+   using spirvIntrinsics;
+   image := data.images[0];
+   color := ImageSample1D(images[image], samplers[data.sampler], v.uv.x);
+   color += ImageSampleLod1D(images[image], samplers[data.sampler], v.uv.x, 1);
+   color += ImageSampleBias1D(image, data.sampler, v.uv.x, 0.5);
+   color += ImageSampleGrad1D(images[image], samplers[data.sampler], v.uv.x, ddx(v.uv.x), ddy(v.uv.x));
+   color.xy = color.xy + ImageQueryLod1D(images[image], samplers[data.sampler], v.uv.x);
+   color += ImageFetch1D(images[image], 3, 0);
+   data.size.x = ImageQuerySizeLod1D(images[image], 0) + ImageQueryLevels1D(images[image]);
+   return color;
+} @fragment
+
+TestImageCubeArray :: (v: TestOut, p: TestPrim, data: *TestImageKindsData) -> f32x4 {
+   using spirvIntrinsics;
+   image, depth := data.images[0], data.images[1];
+   direction := f32x3.{ v.uv.x, v.uv.y, 1 };
+   color := ImageSampleCubeArray(images[image], samplers[data.sampler], direction, 1);
+   color += ImageSampleLodCubeArray(image, data.sampler, direction, 1, 2);
+   color += ImageSampleBiasCubeArray(images[image], samplers[data.sampler], direction, 1, 0.5);
+   color += ImageSampleGradCubeArray(images[image], samplers[data.sampler], direction, 1, ddx(direction), ddy(direction));
+   color += ImageGatherCubeArray(images[image], samplers[data.sampler], direction, 1, 2);
+   color += ImageDrefGatherCubeArray(images[depth], samplers[data.sampler], direction, 1, data.f);
+   color.x += ImageSampleDrefCubeArray(images[depth], samplers[data.sampler], direction, 1, data.f) + ImageSampleDrefLodCubeArray(images[depth], samplers[data.sampler], direction, 1, data.f, 0);
+   color.xy = color.xy + ImageQueryLodCubeArray(images[image], samplers[data.sampler], direction);
+   data.i = ImageSampleCubeArrays32(images[data.images[2]], samplers[data.sampler], direction, 1);
+   data.size = ImageQuerySizeLodCubeArray(images[image], 0);
+   data.size.x += ImageQueryLevelsCubeArray(images[image]);
+   return color;
+} @fragment
+
+TestImageKindsInt :: (v: TestOut, p: TestPrim, data: *TestImageKindsData) -> f32x4 {
+   using spirvIntrinsics;
+   s := data.sampler;
+   data.i  = ImageSample1Ds32(data.images[0], s, v.uv.x)                + ImageFetch1Ds32(data.images[0], 1, 0);
+   data.i += ImageSample3Ds32(data.images[1], s, .{ v.uv.x, v.uv.y, 0 }) + ImageFetch3Ds32(data.images[1], .{ 1, 2, 3 }, 0);
+   data.i += ImageSampleArrays32(data.images[2], s, v.uv, 1)            + ImageFetchArrays32(data.images[2], .{ 1, 2 }, 3, 0);
+   data.i += ImageSampleCubes32(data.images[3], s, .{ v.uv.x, v.uv.y, 1 });
+   return .{};
+} @fragment
+
+TestStorageImage1D :: (data: *TestImageKindsData) {
+   using spirvIntrinsics;
+   floats, integers, unsigned := data.images[0], data.images[1], data.images[2];
+   ImageWrite(images[floats],   data.i.x, ImageRead(images[floats], data.i.x) + 1);
+   ImageWrite(images[integers], data.i.x, ImageReads32(images[integers], data.i.x) + 1);
+   ImageWrite(unsigned,         data.i.x, ImageReadu32(unsigned, data.i.x) + 1);
+   data.size.x = ImageQuerySize1D(images[floats]);
+
+   {
+      index := data.images[3];
+      x: s32 = data.i.w;
+      x += ImageAtomicAdd(images[index], data.i.x, x);
+      x += ImageAtomicMin(images[index], data.i.x, x);
+      x += ImageAtomicMax(images[index], data.i.x, x);
+      x += ImageAtomicAnd(images[index], data.i.x, x);
+      x += ImageAtomicOr(images[index], data.i.x, x);
+      x += ImageAtomicXor(images[index], data.i.x, x);
+      x += ImageAtomicExchange(images[index], data.i.x, x);
+      x += ImageAtomicCompareExchange(index, data.i.x, x, x + 1);
+      ImageAtomicStore(images[index], data.i.x, x, .Release);
+      x += ImageAtomicLoads32(index, data.i.x, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[4];
+      x: u32 = data.u.w;
+      x += ImageAtomicAdd(images[index], data.i.x, x);
+      x += ImageAtomicMin(images[index], data.i.x, x);
+      x += ImageAtomicMax(images[index], data.i.x, x);
+      x += ImageAtomicAnd(images[index], data.i.x, x);
+      x += ImageAtomicOr(images[index], data.i.x, x);
+      x += ImageAtomicXor(images[index], data.i.x, x);
+      x += ImageAtomicExchange(images[index], data.i.x, x);
+      x += ImageAtomicCompareExchange(index, data.i.x, x, x + 1);
+      ImageAtomicStore(images[index], data.i.x, x, .Release);
+      x += ImageAtomicLoadu32(index, data.i.x, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[5];
+      x: s64 = cast(s64) data.i.w;
+      x += ImageAtomicAdd(images[index], data.i.x, x);
+      x += ImageAtomicMin(images[index], data.i.x, x);
+      x += ImageAtomicMax(images[index], data.i.x, x);
+      x += ImageAtomicAnd(images[index], data.i.x, x);
+      x += ImageAtomicOr(images[index], data.i.x, x);
+      x += ImageAtomicXor(images[index], data.i.x, x);
+      x += ImageAtomicExchange(images[index], data.i.x, x);
+      x += ImageAtomicCompareExchange(index, data.i.x, x, x + 1);
+      ImageAtomicStore(images[index], data.i.x, x, .Release);
+      x += ImageAtomicLoads64(index, data.i.x, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[6];
+      x: u64 = cast(u64) data.u.w;
+      x += ImageAtomicAdd(images[index], data.i.x, x);
+      x += ImageAtomicMin(images[index], data.i.x, x);
+      x += ImageAtomicMax(images[index], data.i.x, x);
+      x += ImageAtomicAnd(images[index], data.i.x, x);
+      x += ImageAtomicOr(images[index], data.i.x, x);
+      x += ImageAtomicXor(images[index], data.i.x, x);
+      x += ImageAtomicExchange(images[index], data.i.x, x);
+      x += ImageAtomicCompareExchange(index, data.i.x, x, x + 1);
+      ImageAtomicStore(images[index], data.i.x, x, .Release);
+      x += ImageAtomicLoadu64(index, data.i.x, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[7];
+      x := data.f;
+      x += ImageAtomicAdd(images[index], data.i.x, x);
+      x += ImageAtomicMin(images[index], data.i.x, x);
+      x += ImageAtomicMax(images[index], data.i.x, x);
+      x += ImageAtomicExchange(images[index], data.i.x, x);
+      ImageAtomicStore(index, data.i.x, x);
+      data.f = x + ImageAtomicLoad(images[index], data.i.x);
+   }
+} @compute @1
+
+TestStorageImage3D :: (data: *TestImageKindsData) {
+   using spirvIntrinsics;
+   floats, integers, unsigned := data.images[0], data.images[1], data.images[2];
+   ImageWrite(images[floats],   data.i.xyz, ImageRead(images[floats], data.i.xyz) + 1);
+   ImageWrite(images[integers], data.i.xyz, ImageReads32(images[integers], data.i.xyz) + 1);
+   ImageWrite(unsigned,         data.i.xyz, ImageReadu32(unsigned, data.i.xyz) + 1);
+   data.size = ImageQuerySize3D(images[floats]);
+
+   {
+      index := data.images[3];
+      x: s32 = data.i.w;
+      x += ImageAtomicAdd(images[index], data.i.xyz, x);
+      x += ImageAtomicMin(images[index], data.i.xyz, x);
+      x += ImageAtomicMax(images[index], data.i.xyz, x);
+      x += ImageAtomicAnd(images[index], data.i.xyz, x);
+      x += ImageAtomicOr(images[index], data.i.xyz, x);
+      x += ImageAtomicXor(images[index], data.i.xyz, x);
+      x += ImageAtomicExchange(images[index], data.i.xyz, x);
+      x += ImageAtomicCompareExchange(index, data.i.xyz, x, x + 1);
+      ImageAtomicStore(images[index], data.i.xyz, x, .Release);
+      x += ImageAtomicLoads32(index, data.i.xyz, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[4];
+      x: u32 = data.u.w;
+      x += ImageAtomicAdd(images[index], data.i.xyz, x);
+      x += ImageAtomicMin(images[index], data.i.xyz, x);
+      x += ImageAtomicMax(images[index], data.i.xyz, x);
+      x += ImageAtomicAnd(images[index], data.i.xyz, x);
+      x += ImageAtomicOr(images[index], data.i.xyz, x);
+      x += ImageAtomicXor(images[index], data.i.xyz, x);
+      x += ImageAtomicExchange(images[index], data.i.xyz, x);
+      x += ImageAtomicCompareExchange(index, data.i.xyz, x, x + 1);
+      ImageAtomicStore(images[index], data.i.xyz, x, .Release);
+      x += ImageAtomicLoadu32(index, data.i.xyz, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[5];
+      x: s64 = cast(s64) data.i.w;
+      x += ImageAtomicAdd(images[index], data.i.xyz, x);
+      x += ImageAtomicMin(images[index], data.i.xyz, x);
+      x += ImageAtomicMax(images[index], data.i.xyz, x);
+      x += ImageAtomicAnd(images[index], data.i.xyz, x);
+      x += ImageAtomicOr(images[index], data.i.xyz, x);
+      x += ImageAtomicXor(images[index], data.i.xyz, x);
+      x += ImageAtomicExchange(images[index], data.i.xyz, x);
+      x += ImageAtomicCompareExchange(index, data.i.xyz, x, x + 1);
+      ImageAtomicStore(images[index], data.i.xyz, x, .Release);
+      x += ImageAtomicLoads64(index, data.i.xyz, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[6];
+      x: u64 = cast(u64) data.u.w;
+      x += ImageAtomicAdd(images[index], data.i.xyz, x);
+      x += ImageAtomicMin(images[index], data.i.xyz, x);
+      x += ImageAtomicMax(images[index], data.i.xyz, x);
+      x += ImageAtomicAnd(images[index], data.i.xyz, x);
+      x += ImageAtomicOr(images[index], data.i.xyz, x);
+      x += ImageAtomicXor(images[index], data.i.xyz, x);
+      x += ImageAtomicExchange(images[index], data.i.xyz, x);
+      x += ImageAtomicCompareExchange(index, data.i.xyz, x, x + 1);
+      ImageAtomicStore(images[index], data.i.xyz, x, .Release);
+      x += ImageAtomicLoadu64(index, data.i.xyz, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[7];
+      x := data.f;
+      x += ImageAtomicAdd(images[index], data.i.xyz, x);
+      x += ImageAtomicMin(images[index], data.i.xyz, x);
+      x += ImageAtomicMax(images[index], data.i.xyz, x);
+      x += ImageAtomicExchange(images[index], data.i.xyz, x);
+      ImageAtomicStore(index, data.i.xyz, x);
+      data.f = x + ImageAtomicLoad(images[index], data.i.xyz);
+   }
+} @compute @1
+
+TestStorageImageArray :: (data: *TestImageKindsData) {
+   using spirvIntrinsics;
+   floats, integers, unsigned := data.images[0], data.images[1], data.images[2];
+   ImageWriteArray(images[floats],   data.i.xy, data.i.z, ImageReadArray(images[floats], data.i.xy, data.i.z) + 1);
+   ImageWriteArray(images[integers], data.i.xy, data.i.z, ImageReadArrays32(images[integers], data.i.xy, data.i.z) + 1);
+   ImageWriteArray(unsigned,         data.i.xy, data.i.z, ImageReadArrayu32(unsigned, data.i.xy, data.i.z) + 1);
+   data.size = ImageQuerySizeArray(images[floats]);
+
+   {
+      index := data.images[3];
+      x: s32 = data.i.w;
+      x += ImageAtomicAddArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMinArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMaxArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicAndArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicOrArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicXorArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicExchangeArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicCompareExchangeArray(index, data.i.xy, data.i.z, x, x + 1);
+      ImageAtomicStoreArray(images[index], data.i.xy, data.i.z, x, .Release);
+      x += ImageAtomicLoadArrays32(index, data.i.xy, data.i.z, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[4];
+      x: u32 = data.u.w;
+      x += ImageAtomicAddArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMinArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMaxArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicAndArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicOrArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicXorArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicExchangeArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicCompareExchangeArray(index, data.i.xy, data.i.z, x, x + 1);
+      ImageAtomicStoreArray(images[index], data.i.xy, data.i.z, x, .Release);
+      x += ImageAtomicLoadArrayu32(index, data.i.xy, data.i.z, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[5];
+      x: s64 = cast(s64) data.i.w;
+      x += ImageAtomicAddArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMinArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMaxArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicAndArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicOrArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicXorArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicExchangeArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicCompareExchangeArray(index, data.i.xy, data.i.z, x, x + 1);
+      ImageAtomicStoreArray(images[index], data.i.xy, data.i.z, x, .Release);
+      x += ImageAtomicLoadArrays64(index, data.i.xy, data.i.z, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[6];
+      x: u64 = cast(u64) data.u.w;
+      x += ImageAtomicAddArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMinArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMaxArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicAndArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicOrArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicXorArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicExchangeArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicCompareExchangeArray(index, data.i.xy, data.i.z, x, x + 1);
+      ImageAtomicStoreArray(images[index], data.i.xy, data.i.z, x, .Release);
+      x += ImageAtomicLoadArrayu64(index, data.i.xy, data.i.z, .Acquire);
+      data.f += cast(f32) x;
+   }
+   {
+      index := data.images[7];
+      x := data.f;
+      x += ImageAtomicAddArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMinArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicMaxArray(images[index], data.i.xy, data.i.z, x);
+      x += ImageAtomicExchangeArray(images[index], data.i.xy, data.i.z, x);
+      ImageAtomicStoreArray(index, data.i.xy, data.i.z, x);
+      data.f = x + ImageAtomicLoadArray(images[index], data.i.xy, data.i.z);
+   }
+} @compute @1
+
 TestStorageImageReadWrite :: (data: *TestTextureData) {
    using spirvIntrinsics;
    c := ImageSampleGrad(images[data.image], samplers[data.sampler], .{ 0, 0 }, .{ 0, 0 }, .{ 1, 1 });
