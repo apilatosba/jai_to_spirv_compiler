@@ -5045,6 +5045,11 @@ TestHlslIntrinsics :: (data: *TestIntrinsicData) {
 
    data.m4 = mul(data.m4, inverse(data.m4));
    data.m3 = transpose(data.m3);
+   data.m2 = outerproduct(data.v2, data.v2);
+   data.m3 = mul(data.m3, outerproduct(data.v3, data.v3));
+   data.m4 = outerproduct(data.v4, data.v4);
+   data.f  = sinh(data.f) + cosh(data.f) + tanh(data.f) + asinh(data.f) + acosh(data.f) + atanh(data.f) + ldexp(data.f, data.i);
+   data.v3 = sinh(data.v3) + cosh(data.v3) + tanh(data.v3) + asinh(data.v3) + acosh(data.v3) + atanh(data.v3) + ldexp(data.v3, data.iv);
    data.f += determinant(data.m2) + determinant(data.m3) + determinant(data.m4);
    data.v4 = mul(data.m4, v4) + mul(v4, data.m4);   // column vector and row vector
    data.v2 = mul(data.m2, data.v2);

@@ -4638,6 +4638,7 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       case .GroupNonUniformShuffleUp; #through;
       case .GroupNonUniformShuffleDown; #through;
       case .UntypedImageTexelPointerEXT; #through;
+      case .OuterProduct; #through;
       case .BitFieldInsert; #through;
       case .BitFieldSExtract; #through;
       case .BitFieldUExtract; #through;

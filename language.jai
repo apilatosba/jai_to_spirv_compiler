@@ -897,10 +897,17 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "sqrt",        UNARY_FLOAT, .Sqrt,        .Bad,    .Bad,    .Nop, false },
    .{ "inversesqrt", UNARY_FLOAT, .InverseSqrt, .Bad,    .Bad,    .Nop, false },
    .{ "pow",         BINARY_FLOAT, .Pow,        .Bad,    .Bad,    .Nop, false },
+   .{ "sinh",        UNARY_FLOAT, .Sinh,        .Bad,    .Bad,    .Nop, false },
+   .{ "cosh",        UNARY_FLOAT, .Cosh,        .Bad,    .Bad,    .Nop, false },
+   .{ "tanh",        UNARY_FLOAT, .Tanh,        .Bad,    .Bad,    .Nop, false },
+   .{ "asinh",       UNARY_FLOAT, .Asinh,       .Bad,    .Bad,    .Nop, false },
+   .{ "acosh",       UNARY_FLOAT, .Acosh,       .Bad,    .Bad,    .Nop, false },
+   .{ "atanh",       UNARY_FLOAT, .Atanh,       .Bad,    .Bad,    .Nop, false },
    .{ "exp",         UNARY_FLOAT, .Exp,         .Bad,    .Bad,    .Nop, false },
    .{ "exp2",        UNARY_FLOAT, .Exp2,        .Bad,    .Bad,    .Nop, false },
    .{ "log",         UNARY_FLOAT, .Log,         .Bad,    .Bad,    .Nop, false },
    .{ "log2",        UNARY_FLOAT, .Log2,        .Bad,    .Bad,    .Nop, false },
+   .{ "ldexp",       .[.{ "(x: T, exponent: S) -> T", FLOATS }], .Ldexp, .Bad, .Bad, .Nop, false }, // x * exp2(exponent)
    .{ "abs",         .[.{ "(x: T) -> T", FLOATS }, .{ "(x: T) -> T", SIGNED_INTEGERS }], .FAbs,  .SAbs,  .Bad, .Nop, false },
    .{ "sign",        .[.{ "(x: T) -> T", FLOATS }, .{ "(x: T) -> T", SIGNED_INTEGERS }], .FSign, .SSign, .Bad, .Nop, false },
    .{ "floor",       UNARY_FLOAT, .Floor,       .Bad,    .Bad,    .Nop, false },
@@ -908,11 +915,13 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "round",       UNARY_FLOAT, .RoundEven,   .Bad,    .Bad,    .Nop, false }, // hlsl rounds halfway cases to even
    .{ "trunc",       UNARY_FLOAT, .Trunc,       .Bad,    .Bad,    .Nop, false },
    .{ "frac",        UNARY_FLOAT, .Fract,       .Bad,    .Bad,    .Nop, false },
-   .{ "min",         .[.{ "(x: T, y: T) -> T", FLOATS }, .{ "(x: T, y: T) -> T", INTEGERS }], .FMin, .SMin, .UMin, .Nop, false },
-   .{ "max",         .[.{ "(x: T, y: T) -> T", FLOATS }, .{ "(x: T, y: T) -> T", INTEGERS }], .FMax, .SMax, .UMax, .Nop, false },
+   // if an argument is nan, min and max return the other one, and clamp and saturate of nan are the minimum (NMin...). with FMin... the driver would decide.
+   // on the cpu they are plain comparisons, what they return for nan depends on the backend of jai
+   .{ "min",         .[.{ "(x: T, y: T) -> T", FLOATS }, .{ "(x: T, y: T) -> T", INTEGERS }], .NMin, .SMin, .UMin, .Nop, false },
+   .{ "max",         .[.{ "(x: T, y: T) -> T", FLOATS }, .{ "(x: T, y: T) -> T", INTEGERS }], .NMax, .SMax, .UMax, .Nop, false },
    .{ "clamp",       .[.{ "(x: T, minValue: T, maxValue: T) -> T", FLOATS }, .{ "(x: T, minValue: T, maxValue: T) -> T", INTEGERS },
-                       .{ "(x: T, minValue: C, maxValue: C) -> T", FLOAT_VECTORS }, .{ "(x: T, minValue: C, maxValue: C) -> T", INTEGER_VECTORS }], .FClamp, .SClamp, .UClamp, .Nop, true },
-   .{ "saturate",    UNARY_FLOAT, .FClamp,      .Bad,    .Bad,    .Nop, true }, // clamp(x, 0, 1)
+                       .{ "(x: T, minValue: C, maxValue: C) -> T", FLOAT_VECTORS }, .{ "(x: T, minValue: C, maxValue: C) -> T", INTEGER_VECTORS }], .NClamp, .SClamp, .UClamp, .Nop, true },
+   .{ "saturate",    UNARY_FLOAT, .NClamp,      .Bad,    .Bad,    .Nop, true }, // clamp(x, 0, 1)
    .{ "lerp",        .[.{ "(a: T, b: T, t: T) -> T", FLOATS }, .{ "(a: T, b: T, t: C) -> T", FLOAT_VECTORS }], .FMix, .Bad, .Bad, .Nop, true },
    .{ "step",        .[.{ "(edge: T, x: T) -> T", FLOATS }, .{ "(edge: C, x: T) -> T", FLOAT_VECTORS }], .Step, .Bad, .Bad, .Nop, true },
    .{ "smoothstep",  .[.{ "(edge0: T, edge1: T, x: T) -> T", FLOATS }, .{ "(edge0: C, edge1: C, x: T) -> T", FLOAT_VECTORS }], .SmoothStep, .Bad, .Bad, .Nop, true },
@@ -928,6 +937,8 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "inverse",     .[.{ "(m: T) -> T", MATRICES }],            .MatrixInverse, .Bad, .Bad, .Nop, false },
    // matrix times matrix, matrix times column vector, row vector times matrix
    .{ "mul",         .[.{ "(a: T, b: T) -> T", MATRICES }, .{ "(m: T, v: M) -> M", MATRICES }, .{ "(v: M, m: T) -> M", MATRICES }], .Bad, .Bad, .Bad, .MatrixTimesMatrix, false },
+   // column vector times row vector. the column i of the result is a * b[i]
+   .{ "outerproduct", .[.{ "(a: M, b: M) -> T", MATRICES }], .Bad, .Bad, .Bad, .OuterProduct, false },
    // derivatives, fragment shaders only
    .{ "ddx",         UNARY_FLOAT, .Bad,         .Bad,    .Bad,    .DPdx,   false },
    .{ "ddy",         UNARY_FLOAT, .Bad,         .Bad,    .Bad,    .DPdy,   false },

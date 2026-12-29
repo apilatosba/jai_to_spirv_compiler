@@ -154,6 +154,13 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
       case "atan2";        return Componentwise("atan2(cast(float64) y, cast(float64) x)");
       case "inversesqrt";  return Componentwise("1 / sqrt(cast(float64) x)");
       case "pow";          return Componentwise("pow(cast(float64) x, cast(float64) y)");
+      case "sinh";         return Componentwise("(exp(cast(float64) x) - exp(-cast(float64) x)) / 2");
+      case "cosh";         return Componentwise("(exp(cast(float64) x) + exp(-cast(float64) x)) / 2");
+      case "tanh";         return Componentwise("1 - 2 / (exp(2 * cast(float64) x) + 1)");
+      case "asinh";        return Componentwise("CpuAsinh(x)");
+      case "acosh";        return Componentwise("log(x + sqrt(cast(float64) x * x - 1))");
+      case "atanh";        return Componentwise("log((1 + cast(float64) x) / (1 - cast(float64) x)) / 2");
+      case "ldexp";        return Componentwise("ldexp(cast(float64) x, exponent)");
       case "exp2";         return Componentwise("pow(cast(float64) 2, cast(float64) x)");
       case "log2";         return Componentwise("log(cast(float64) x) / log(cast(float64) 2)");
       case "abs";          return Componentwise("ifx x <= 0 then 0 - x else x");
@@ -231,6 +238,16 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
 
       case "determinant";  return tprint("c := m; return CpuDeterminant(cast(*f32) *c, %);", MatrixSize(parameters[0].type));
       case "inverse";      return tprint("c := m; r: %; CpuInverse(cast(*f32) *c, cast(*f32) *r, %); return r;", returnType, MatrixSize(returnType));
+
+      case "outerproduct"; {
+         n := MatrixSize(returnType);
+         builder: String_Builder;
+         builder.allocator = temp;
+         print_to_builder(*builder, "r: %;", returnType);
+         for 0..n - 1  print_to_builder(*builder, " r[%] = a * b.%;", it, VECTOR_COMPONENT_NAMES[it]);
+         append(*builder, " return r;");
+         return builder_to_string(*builder);
+      }
 
       case "mul"; {
          builder: String_Builder;
@@ -317,6 +334,12 @@ CpuTrunc :: (x: float64) -> float64 {
 // the sign of the left operand, like FRem and like % on integers in jai
 CpuFloatRemainder :: (a: float64, b: float64) -> float64 {
    return a - b * CpuTrunc(a / b);
+}
+
+// log(x + sqrt(x * x + 1)) loses all of its digits if x is negative and big
+CpuAsinh :: (x: float64) -> float64 {
+   if (x < 0) return -log(-x + sqrt(x * x + 1));
+   return log(x + sqrt(x * x + 1));
 }
 
 CpuSmoothStep :: (edge0: float64, edge1: float64, x: float64) -> float64 {

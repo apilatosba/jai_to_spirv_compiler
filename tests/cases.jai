@@ -21,6 +21,7 @@
 #load "cases/images.jai";
 #load "cases/image_atomics.jai";
 #load "cases/bit_fields.jai";
+#load "cases/math.jai";
 
 Basics :: (data: *TestData) {
    sum: s32 = 0;
