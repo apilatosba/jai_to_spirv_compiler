@@ -2350,12 +2350,13 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
    }
 
 
-   // skip debug info
-
-
-
    // debug (the format strings of DebugPrint)
    for data.debugStrings  WriteSingleInstruction(*b, .String, it.ssaId, it.text);
+
+   // the names go here, but what is named is only known when everything else is generated. so the rest is written to another buffer and is put after them
+   beforeNames := b;
+   afterNames: BuilderType;
+   b = afterNames;
 
    // annotations (decorations)
 
@@ -2712,6 +2713,10 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
       }
    }
 
+   WriteDebugNames(*data, *beforeNames, *typesConstantsVariablesBuilder, *functionsBuilder);
+   AppendAndStealBuffers(*beforeNames, *b);
+   b = beforeNames;
+
    AppendAndStealBuffers(*b, *typesConstantsVariablesBuilder);
 
 
@@ -2840,6 +2845,53 @@ WriteRuntimeArrayStrideDecoration :: (data: *CompilationData, b: *BuilderType, i
    }
 }
 
+// the names of the functions, the variables and the structs, for the tools that show a shader (RenderDoc, spirv-dis...). they dont change what it does.
+// an id can be in identifierToSSAId without being written (a variable in unreachable code), and it is not valid to name it. so only the ids that the instructions of sections define are named.
+WriteDebugNames :: (data: *CompilationData, b: *BuilderType, sections: .. *BuilderType) {
+   isDefined := NewArray(cast(int) data.ssaIota + 1, bool);
+   defer array_free(isDefined);
+
+   for section: sections {
+      index := 0;
+      while index < section.count {
+         word := section.*[index];
+         if cast(SpvOp) (word & 0xffff) == {
+            case .TypeStruct;          isDefined[section.*[index + 1]] = true;
+
+            // the first operand is the type
+            case .Function;            #through;
+            case .FunctionParameter;   #through;
+            case .Variable;            #through;
+            case .UntypedVariableKHR;  isDefined[section.*[index + 2]] = true;
+         }
+         index += word >> 16; // the word count, see OpWordCount
+      }
+   }
+
+   for ssaId, identifier: data.identifierToSSAId {
+      if (!isDefined[cast(int) ssaId]) continue;
+
+      name: string;
+      if identifier.type == {
+         case .Function;   name = identifier.function.name;
+         case .Variable;   name = identifier.variable.declaration.name;
+
+         case ._Type;
+            type := GetDecoratedType(identifier._type);
+            name = TypeName(type);
+            if (type.type == .STRUCT) {
+               for GetSpirvStructMembers(cast(*Type_Info_Struct) type)  if (it.name) WriteSingleInstruction(b, .MemberName, ssaId, it_index, it.name);
+            } else {
+               assert(IsArrayOfType(type, .VIEW), "type: %", TypeName(type));
+               WriteSingleInstruction(b, .MemberName, ssaId, ARRAY_VIEW_COUNT_FIELD_INDEX, "count");
+               WriteSingleInstruction(b, .MemberName, ssaId, ARRAY_VIEW_DATA_FIELD_INDEX,  "data");
+            }
+      }
+
+      if (name) WriteSingleInstruction(b, .Name, ssaId, name); // an anonymous struct doesnt have a name
+   }
+}
+
 AppendAndStealBuffers :: (builder: *BuilderType, stealFrom: *BuilderType) {
    array_add(builder, .. stealFrom.*);
    array_reset(stealFrom);
@@ -2929,6 +2981,21 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
          array_add(b, .. buffer);
       }
 
+      case .MemberName; {
+         assert(operands.count == 3);
+         assert(operands[0].type == cast(*Type_Info) SSAId);
+         assert(operands[1].type == cast(*Type_Info) int);
+         assert(operands[2].type == cast(*Type_Info) string);
+
+         type   := operands[0].value_pointer.(*SSAId).*;
+         member := operands[1].value_pointer.(*int).*;
+         buffer := ToSpirvString(operands[2].value_pointer.(*string).*);
+
+         array_add(b, OpWordCount(op, 2 + buffer.count), cast(u32) type, cast(u32) member);
+         array_add(b, .. buffer);
+      }
+
+      case .Name; #through;
       case .String; {
          assert(operands.count == 2);
          assert(operands[0].type == cast(*Type_Info) SSAId);
