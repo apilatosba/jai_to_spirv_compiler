@@ -866,6 +866,13 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "ddx",         UNARY_FLOAT, .Bad,         .Bad,    .Bad,    .DPdx,   false },
    .{ "ddy",         UNARY_FLOAT, .Bad,         .Bad,    .Bad,    .DPdy,   false },
    .{ "fwidth",      UNARY_FLOAT, .Bad,         .Bad,    .Bad,    .Fwidth, false },
+   // fine: each row (ddx) or column (ddy) of the 2x2 pixels has its own derivative. coarse: the 4 pixels have the same one. the driver chooses one of the two for the ones above
+   .{ "ddxfine",      UNARY_FLOAT, .Bad,        .Bad,    .Bad,    .DPdxFine,     false },
+   .{ "ddyfine",      UNARY_FLOAT, .Bad,        .Bad,    .Bad,    .DPdyFine,     false },
+   .{ "fwidthfine",   UNARY_FLOAT, .Bad,        .Bad,    .Bad,    .FwidthFine,   false },
+   .{ "ddxcoarse",    UNARY_FLOAT, .Bad,        .Bad,    .Bad,    .DPdxCoarse,   false },
+   .{ "ddycoarse",    UNARY_FLOAT, .Bad,        .Bad,    .Bad,    .DPdyCoarse,   false },
+   .{ "fwidthcoarse", UNARY_FLOAT, .Bad,        .Bad,    .Bad,    .FwidthCoarse, false },
 
    // a float is nan or infinity. of a vector it is a bool for each component: if any(isnan(v))
    .{ "isnan",       .[.{ "(x: T) -> B", FLOATS }], .Bad, .Bad, .Bad, .IsNan, false },

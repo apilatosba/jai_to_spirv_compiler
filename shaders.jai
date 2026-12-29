@@ -5068,6 +5068,16 @@ TestHlslDerivatives :: (v: TestOut, p: TestPrim, data: *TestIntrinsicData) -> f3
    return fwidth(data.v4) + ddx(data.v4);
 } @fragment
 
+// the normal of the triangle and a line that is antialiased, from the derivatives of the pixel itself
+TestFineAndCoarseDerivatives :: (v: TestOut, p: TestPrim, data: *TestIntrinsicData) -> f32x4 {
+   using spirvIntrinsics;
+   position := f32x3.{ v.uv.x, v.uv.y, v.uv.x * v.uv.y };
+   normal := normalize(cross(ddxfine(position), ddyfine(position)));
+   line := smoothstep(0, fwidthfine(v.uv.x), v.uv.x);
+   data.f = ddxcoarse(v.uv.x) + ddycoarse(v.uv.y) + fwidthcoarse(v.uv.x);
+   return f32x4.{ normal.x, normal.y, normal.z, line } + ddxcoarse(data.v4);
+} @fragment
+
 // discard() lets the invocation keep running as a helper (derivatives stay valid). the fragment builtins are only declared if they are used
 TestFragmentDiscardAndBuiltins :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
    using spirvIntrinsics;

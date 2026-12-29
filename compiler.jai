@@ -716,7 +716,10 @@ GenerateMathIntrinsic :: (data: *CompilationData, intrinsic: *MathIntrinsic, cpc
          if (!leftIsMatrix && rightIsMatrix) op = .VectorTimesMatrix;
       }
 
-      if (op == .DPdx || op == .DPdy || op == .Fwidth) {
+      isFineOrCoarse := op == .DPdxFine || op == .DPdyFine || op == .FwidthFine || op == .DPdxCoarse || op == .DPdyCoarse || op == .FwidthCoarse;
+      if (isFineOrCoarse) RequireCapability(data, .DerivativeControl);
+
+      if (op == .DPdx || op == .DPdy || op == .Fwidth || isFineOrCoarse) {
          assert(data.shaderType == .Fragment, "% only exists in fragment shaders. loc: %", intrinsic.name, GetLocationString(cpc));
       }
 
@@ -3507,6 +3510,12 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
          array_add(b, OpWordCount(op, operands.count), cast(u32) resultType, cast(u32) result, cast(u32) type);
       }
 
+      case .DPdxFine; #through;
+      case .DPdyFine; #through;
+      case .FwidthFine; #through;
+      case .DPdxCoarse; #through;
+      case .DPdyCoarse; #through;
+      case .FwidthCoarse; #through;
       case .Fwidth; #through;
       case .IsNan; #through;
       case .IsInf; #through;

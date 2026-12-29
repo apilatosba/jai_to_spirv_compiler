@@ -172,6 +172,12 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
       // a single invocation doesnt have neighbours to take the derivative with
       case "ddx";          #through;
       case "ddy";          #through;
+      case "ddxfine";      #through;
+      case "ddyfine";      #through;
+      case "fwidthfine";   #through;
+      case "ddxcoarse";    #through;
+      case "ddycoarse";    #through;
+      case "fwidthcoarse"; #through;
       case "fwidth";       return Componentwise("0");
 
       // the exponent bits are all set. infinity has no mantissa bits, nan has some

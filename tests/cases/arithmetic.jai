@@ -375,3 +375,8 @@ Arithmetic_LogicalAssignChangesTarget :: (data: *TestData) {
    s.b[i] ||= ARightChanges(*i);
    Out(data, i); Out(data, s.b[1]); Out(data, s.b[2]);
 } @gputest
+
+Arithmetic_FineDerivativeInCompute :: (data: *TestData) {
+   using spirvIntrinsics;
+   OutF(data, ddxfine(data.f[1]));
+} @compileerror @"ddxfine only exists in fragment shaders"
