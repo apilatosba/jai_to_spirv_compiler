@@ -39,7 +39,7 @@ MeshShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive,
 
 FragmentShader :: (mOutVertex: MeshOutVertex, mOutPrimitive: MeshOutPrimitive, data: *FragmentData) -> f32x4 {
    using spirvIntrinsics;
-   return texture(images[data.imageIndex], samplers[data.samplerIndex], mOutVertex.uv);
+   return ImageSample(images[data.imageIndex], samplers[data.samplerIndex], mOutVertex.uv);
 } @fragment
 
 Meshlet :: struct {
@@ -133,11 +133,11 @@ PbrMesh :: (mOutVertex: [] PbrMeshOutVertex, mOutPrimitive: [] PbrMeshOutPrimiti
 
 PbrFragment :: (v: PbrMeshOutVertex, p: PbrMeshOutPrimitive, data: *PbrData) -> f32x4 {
    using spirvIntrinsics;
-   albedo4   := texture(images[data.albedoMapIdx], samplers[data.samplerIdx], v.uv);
+   albedo4   := ImageSample(images[data.albedoMapIdx], samplers[data.samplerIdx], v.uv);
    albedo    := f32x3.{albedo4.x, albedo4.y, albedo4.z};
-   metallic  := texture(images[data.metallicMapIdx], samplers[data.samplerIdx], v.uv).x;
-   roughness := texture(images[data.roughnessMapIdx], samplers[data.samplerIdx], v.uv).x;
-   ao        := texture(images[data.aoMapIdx], samplers[data.samplerIdx], v.uv).x;
+   metallic  := ImageSample(images[data.metallicMapIdx], samplers[data.samplerIdx], v.uv).x;
+   roughness := ImageSample(images[data.roughnessMapIdx], samplers[data.samplerIdx], v.uv).x;
+   ao        := ImageSample(images[data.aoMapIdx], samplers[data.samplerIdx], v.uv).x;
 
    camera := data.cameraMatrices[data.cameraMatrixIdx];
 
@@ -187,13 +187,13 @@ PbrFragment :: (v: PbrMeshOutVertex, p: PbrMeshOutPrimitive, data: *PbrData) -> 
    kD := f32x3.{1.0, 1.0, 1.0} - kS;
    oneMinusMetallic := 1.0 - metallic;
    kD *= f32x3.{oneMinusMetallic, oneMinusMetallic, oneMinusMetallic};
-   irradiance4 := texture(images[data.irradianceMapIdx], samplers[data.samplerIdx], DirectionToEquirectangularUv(N));
+   irradiance4 := ImageSample(images[data.irradianceMapIdx], samplers[data.samplerIdx], DirectionToEquirectangularUv(N));
    irradiance := f32x3.{irradiance4.x, irradiance4.y, irradiance4.z};
    diffuse := irradiance * albedo;
 
-   prefilteredColor4 := texturelod(images[data.prefilterMapIdx], samplers[data.samplerIdx], DirectionToEquirectangularUv(R), roughness * (data.prefilterMapMipLevels - 1));
+   prefilteredColor4 := ImageSampleLod(images[data.prefilterMapIdx], samplers[data.samplerIdx], DirectionToEquirectangularUv(R), roughness * (data.prefilterMapMipLevels - 1));
    prefilteredColor := f32x3.{prefilteredColor4.x, prefilteredColor4.y, prefilteredColor4.z};
-   brdf4 := texture(images[data.brdfLutIdx], samplers[data.samplerIdx], f32x2.{max(dot(N, V), 0.0), roughness});
+   brdf4 := ImageSample(images[data.brdfLutIdx], samplers[data.samplerIdx], f32x2.{max(dot(N, V), 0.0), roughness});
    brdf := f32x2.{brdf4.x, brdf4.y};
    specular := prefilteredColor * (F * f32x3.{brdf.x, brdf.x, brdf.x} + f32x3.{brdf.y, brdf.y, brdf.y});
 
@@ -270,7 +270,7 @@ DistributionGGX :: (N: f32x3, H: f32x3, roughness: f32) -> f32 {
 
 GetNormalFromMap :: (normalMapIdx: u32, samplerIdx: u32, uv: f32x2, worldPosition: f32x3, vertexNormal: f32x3) -> f32x3 {
    using spirvIntrinsics;
-   tangentNormal4 := texture(images[normalMapIdx], samplers[samplerIdx], uv);
+   tangentNormal4 := ImageSample(images[normalMapIdx], samplers[samplerIdx], uv);
    tangentNormal := f32x3.{tangentNormal4.x, tangentNormal4.y, tangentNormal4.z} * f32x3.{2, 2, 2} - f32x3.{1, 1, 1};
 
    Q1 := ddx(worldPosition);

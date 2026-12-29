@@ -765,7 +765,7 @@ Broadcast :: (data: *CompilationData, b: *BuilderType, scalarSSAId: SSAId, vecto
 }
 
 // the functions of RESOURCE_FUNCTIONS that sample, fetch, read or query an image. the row says the kind of the image and what to do
-GenerateTextureFunction :: (data: *CompilationData, textureFunction: *ResourceFunction, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, spirvType: **Type_Info) -> SSAId {
+GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunction, cpc: *Code_Procedure_Call, header: *Code_Procedure_Header, general: *BuilderType, function: *BuilderType, currentFunction: *Code_Procedure_Header, spirvType: **Type_Info) -> SSAId {
    arguments := cpc.arguments_sorted;
    name := textureFunction.name;
    operation := textureFunction.operation;
@@ -789,15 +789,15 @@ GenerateTextureFunction :: (data: *CompilationData, textureFunction: *ResourceFu
       return resultSSAId;
    }
 
-   isDepth   := operation == .Compare || operation == .CompareLod;
+   isDepth   := operation == .Compare || operation == .CompareLod || operation == .CompareGather;
    isStorage := operation == .Read || operation == .StorageSize;
    usesSampler := header.arguments.count > 1 && CompareType(header.arguments[1].type, type_info(__Sampler__));
 
-   if (operation == .Sample || operation == .SampleBias || operation == .Compare) {
+   if (operation == .Sample || operation == .SampleBias || operation == .Compare || operation == .QueryLod) {
       assert(data.shaderType == .Fragment, "% only exists in fragment shaders (the lod is implicit). loc: %", name, GetLocationString(cpc));
    }
 
-   // the type of the image is what it is used as. the sampled type is the type of the components of what is read from it (textures32, texelfetchs32, ImageReads32 and ImageReadu32 read integers).
+   // the type of the image is what it is used as. the sampled type is the type of the components of what is read from it (ImageSamples32, ImageFetchs32, ImageReads32 and ImageReadu32 read integers).
    sampledType := cast(*Type_Info) f32;
    if (operation == .Sample || operation == .Fetch || operation == .Read)  sampledType = GetScalarTypeOrVectorElementType(resultType);
 
@@ -833,7 +833,7 @@ GenerateTextureFunction :: (data: *CompilationData, textureFunction: *ResourceFu
       }
 
       coordinateSSAId := operands[0];
-      if (kind == .Array)  coordinateSSAId = CoordinateWithLayer(operands[0], operands[1], cast(*Type_Info) f32x3);
+      if (kind == .Array && operation != .QueryLod)  coordinateSSAId = CoordinateWithLayer(operands[0], operands[1], cast(*Type_Info) f32x3);
       a := coordinateCount; // the first operand after the coordinate
 
       sampledImageType := New(TypeInfoSampledImage);
@@ -862,6 +862,13 @@ GenerateTextureFunction :: (data: *CompilationData, textureFunction: *ResourceFu
 
          case .CompareLod;
             WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageSampleDrefExplicitLod, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId, operands[a], SpvImageOperandsMask.LodMask, operands[a + 1]);
+
+         case .CompareGather;
+            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageDrefGather, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId, operands[a]);
+
+         case .QueryLod;
+            data.usesImageQuery = true;
+            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageQueryLod, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId);
 
          case; assert(false, "unreachable");
       }
@@ -4125,6 +4132,8 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
 
       // ids, and the image operands mask before the image operands
       case .ImageGather; #through;
+      case .ImageDrefGather; #through;
+      case .ImageQueryLod; #through;
       case .ImageSampleDrefImplicitLod; #through;
       case .ImageSampleDrefExplicitLod; #through;
       case .ImageFetch; #through;
@@ -6991,7 +7000,7 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
             } else if (GetMeshPrimitiveIndicesIndex(variable) != -1) {
                // do nothing. DoDotsAndArraySubscripts works for this.
             } else if (IdentifierCompare(variable, imageHeapVariableIdentifier)) {
-               assert(additionalData.accessChainBaseArrayElementTypeIfImageHeap != null, "% can only be used as the image argument of a texture or image function (the type of the image is decided by how it is used, so it cant be stored in a variable). loc: %", IMAGE_HEAP_VARIABLE_NAME, GetLocationString(node));
+               assert(additionalData.accessChainBaseArrayElementTypeIfImageHeap != null, "% can only be used as the image argument of an image function (the type of the image is decided by how it is used, so it cant be stored in a variable). loc: %", IMAGE_HEAP_VARIABLE_NAME, GetLocationString(node));
                DESCRIPTOR_HEAP_BODY(additionalData.accessChainBaseArrayElementTypeIfImageHeap, variable);
             } else if (IdentifierCompare(variable, samplerHeapVariableIdentifier)) {
                DESCRIPTOR_HEAP_BODY(type_info(__Sampler__), variable);
@@ -7383,11 +7392,11 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          RETURN(resultSSAId, resultSpirvType);
       }
 
-      // texture, texelfetch3d, ImageRead... (see RESOURCE_FUNCTIONS. ImageWrite is below)
+      // ImageSample, ImageFetch3D, ImageRead... (see RESOURCE_FUNCTIONS. ImageWrite is below)
       resourceFunction := GetResourceFunction(identifierName);
       if (resourceFunction != null && resourceFunction.operation != .Write) {
          resultSpirvType: *Type_Info;
-         resultSSAId := GenerateTextureFunction(data, resourceFunction, cpc, header, general, function, currentFunction, *resultSpirvType);
+         resultSSAId := GenerateImageFunction(data, resourceFunction, cpc, header, general, function, currentFunction, *resultSpirvType);
          RETURN(resultSSAId, resultSpirvType);
       }
 

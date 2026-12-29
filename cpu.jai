@@ -2,7 +2,7 @@
 // the cpu implementations of the operators and the intrinsics.
 // the structs that are shared between the cpu and the gpu use the vector types, so the operators and the intrinsics have to work on the cpu too (position += velocity).
 // the backend never looks at their bodies, it generates the instructions from the operator node or from the call of the intrinsic. the bodies only run on the cpu.
-// the functions that only make sense on the gpu (texture, TraceRay, the subgroup functions, the barriers...) still do nothing on the cpu.
+// the functions that only make sense on the gpu (ImageSample, TraceRay, the subgroup functions, the barriers...) still do nothing on the cpu.
 //
 // the generators below (the bodies are strings) are used by the #insert #run's in module.jai, the Cpu* functions are what the bodies call.
 //

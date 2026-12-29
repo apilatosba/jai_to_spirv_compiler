@@ -20,7 +20,7 @@ MeshData :: struct {
 }
 
 MeshShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive, data: *MeshData) {
-   using spirvIntrinsics; // the intrinsics (SetMeshOutputs, meshvertices, texture, images...) are members of spirvIntrinsics
+   using spirvIntrinsics; // the intrinsics (SetMeshOutputs, meshvertices, ImageSample, images...) are members of spirvIntrinsics
    SetMeshOutputs(4, 2);
 
    meshvertices[0].position = .{ -1, -1, 0.5, 1 };
@@ -39,7 +39,7 @@ MeshShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive,
 
 FragmentShader :: (mOutVertex: MeshOutVertex, mOutPrimitive: MeshOutPrimitive, data: *FragmentData) -> f32x4 {
    using spirvIntrinsics;
-   return texture(images[data.imageIndex], samplers[data.samplerIndex], mOutVertex.uv);
+   return ImageSample(images[data.imageIndex], samplers[data.samplerIndex], mOutVertex.uv);
 } @fragment
 ```
 

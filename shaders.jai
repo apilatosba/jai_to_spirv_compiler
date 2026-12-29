@@ -166,7 +166,7 @@ MeshShader :: (mOutVertex: [] MeshOutVertex, mOutPrimitive: [] MeshOutPrimitive,
 
 FragmentShader :: (mOutVertex: MeshOutVertex, mOutPrimitive: MeshOutPrimitive, data: *FragmentData) -> f32x4 {
    using spirvIntrinsics;
-   return texture(images[data.imageIndex], samplers[data.samplerIndex], mOutVertex.uv);
+   return ImageSample(images[data.imageIndex], samplers[data.samplerIndex], mOutVertex.uv);
 } @fragment
 
 MacroSetPosition :: (value: float) #expand {
@@ -289,11 +289,11 @@ PbrMesh :: (mOutVertex: [] PbrMeshOutVertex, mOutPrimitive: [] PbrMeshOutPrimiti
 
 PbrFragment :: (v: PbrMeshOutVertex, p: PbrMeshOutPrimitive, data: *PbrData) -> f32x4 {
    using spirvIntrinsics;
-   albedo4   := texture(images[data.albedoMapIdx], samplers[data.samplerIdx], v.uv);
+   albedo4   := ImageSample(images[data.albedoMapIdx], samplers[data.samplerIdx], v.uv);
    albedo    := f32x3.{albedo4.x, albedo4.y, albedo4.z};
-   metallic  := texture(images[data.metallicMapIdx], samplers[data.samplerIdx], v.uv).x;
-   roughness := texture(images[data.roughnessMapIdx], samplers[data.samplerIdx], v.uv).x;
-   ao        := texture(images[data.aoMapIdx], samplers[data.samplerIdx], v.uv).x;
+   metallic  := ImageSample(images[data.metallicMapIdx], samplers[data.samplerIdx], v.uv).x;
+   roughness := ImageSample(images[data.roughnessMapIdx], samplers[data.samplerIdx], v.uv).x;
+   ao        := ImageSample(images[data.aoMapIdx], samplers[data.samplerIdx], v.uv).x;
 
    camera := data.cameraMatrices[data.cameraMatrixIdx];
 
@@ -343,13 +343,13 @@ PbrFragment :: (v: PbrMeshOutVertex, p: PbrMeshOutPrimitive, data: *PbrData) -> 
    kD := f32x3.{1.0, 1.0, 1.0} - kS;
    oneMinusMetallic := 1.0 - metallic;
    kD *= f32x3.{oneMinusMetallic, oneMinusMetallic, oneMinusMetallic};
-   irradiance4 := texture(images[data.irradianceMapIdx], samplers[data.samplerIdx], DirectionToEquirectangularUv(N));
+   irradiance4 := ImageSample(images[data.irradianceMapIdx], samplers[data.samplerIdx], DirectionToEquirectangularUv(N));
    irradiance := f32x3.{irradiance4.x, irradiance4.y, irradiance4.z};
    diffuse := irradiance * albedo;
 
-   prefilteredColor4 := texturelod(images[data.prefilterMapIdx], samplers[data.samplerIdx], DirectionToEquirectangularUv(R), roughness * (data.prefilterMapMipLevels - 1));
+   prefilteredColor4 := ImageSampleLod(images[data.prefilterMapIdx], samplers[data.samplerIdx], DirectionToEquirectangularUv(R), roughness * (data.prefilterMapMipLevels - 1));
    prefilteredColor := f32x3.{prefilteredColor4.x, prefilteredColor4.y, prefilteredColor4.z};
-   brdf4 := texture(images[data.brdfLutIdx], samplers[data.samplerIdx], f32x2.{max(dot(N, V), 0.0), roughness});
+   brdf4 := ImageSample(images[data.brdfLutIdx], samplers[data.samplerIdx], f32x2.{max(dot(N, V), 0.0), roughness});
    brdf := f32x2.{brdf4.x, brdf4.y};
    specular := prefilteredColor * (F * f32x3.{brdf.x, brdf.x, brdf.x} + f32x3.{brdf.y, brdf.y, brdf.y});
 
@@ -427,7 +427,7 @@ DistributionGGX :: (N: f32x3, H: f32x3, roughness: f32) -> f32 {
 
 GetNormalFromMap :: (normalMapIdx: u32, samplerIdx: u32, uv: f32x2, worldPosition: f32x3, vertexNormal: f32x3) -> f32x3 {
    using spirvIntrinsics;
-   tangentNormal4 := texture(images[normalMapIdx], samplers[samplerIdx], uv);
+   tangentNormal4 := ImageSample(images[normalMapIdx], samplers[samplerIdx], uv);
    tangentNormal := f32x3.{tangentNormal4.x, tangentNormal4.y, tangentNormal4.z} * f32x3.{2, 2, 2} - f32x3.{1, 1, 1};
 
    Q1 := ddx(worldPosition);
@@ -548,10 +548,10 @@ GetCameraPositionFromViewMatrix :: (view: mat4) -> f32x3 {
 // layout(location = 0) out vec4 fragColor;
 
 // void ApilaFS() {
-//    vec3 albedo     = pow(texture(albedoMap, vUv).rgb, vec3(2.2)); // (apila, 04/07/25) if you set the format to srgb then you dont need this pow
-//    float metallic  = texture(metallicMap, vUv).r;
-//    float roughness = texture(roughnessMap, vUv).r;
-//    float ao        = texture(aoMap, vUv).r;
+//    vec3 albedo     = pow(ImageSample(albedoMap, vUv).rgb, vec3(2.2)); // (apila, 04/07/25) if you set the format to srgb then you dont need this pow
+//    float metallic  = ImageSample(metallicMap, vUv).r;
+//    float roughness = ImageSample(roughnessMap, vUv).r;
+//    float ao        = ImageSample(aoMap, vUv).r;
 
 //    CameraMatrices camera = cameraMatrices[cameraMatrixIdx];
 
@@ -598,11 +598,11 @@ GetCameraPositionFromViewMatrix :: (view: mat4) -> f32x3 {
 //    vec3 kS = F;
 //    vec3 kD = 1.0 - kS;
 //    kD *= 1.0 - metallic;
-//    vec3 irradiance = texture(irradianceMap, DirectionToEquirectangularUv(N)).rgb;
+//    vec3 irradiance = ImageSample(irradianceMap, DirectionToEquirectangularUv(N)).rgb;
 //    vec3 diffuse = irradiance * albedo;
 
 //    vec3 prefilteredColor = textureLod(prefilterMap, DirectionToEquirectangularUv(R),  roughness * (prefilterMapMipLevels - 1)).rgb;
-//    vec2 brdf  = texture(brdfLut, vec2(max(dot(N, V), 0.0), roughness)).rg;
+//    vec2 brdf  = ImageSample(brdfLut, vec2(max(dot(N, V), 0.0), roughness)).rg;
 //    vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
 
 //    vec3 ambient = (kD * diffuse + specular) * ao;
@@ -2715,18 +2715,18 @@ TestFragmentDerivatives :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
 
 TestFragmentTextures :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
    using spirvIntrinsics;
-   a := texture(images[data.i], samplers[data.u], v.uv);
-   b := texturelod(images[data.i + 1], samplers[data.u], v.uv, data.f);
+   a := ImageSample(images[data.i], samplers[data.u], v.uv);
+   b := ImageSampleLod(images[data.i + 1], samplers[data.u], v.uv, data.f);
    return f32x4.{ a.x + b.y, a.y, a.z, b.w };
 } @fragment
 
 // the indices in the heaps instead of the heap accesses
 TestFragmentTextureIndices :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
    using spirvIntrinsics;
-   a := texture(data.u, data.u + 1, v.uv);
-   b := texturelod(cast(u32) data.i, data.u, v.uv, data.f);
-   c := textures32(data.u, 0, v.uv);
-   d := texture(images[data.i], samplers[data.u], v.uv);
+   a := ImageSample(data.u, data.u + 1, v.uv);
+   b := ImageSampleLod(cast(u32) data.i, data.u, v.uv, data.f);
+   c := ImageSamples32(data.u, 0, v.uv);
+   d := ImageSample(images[data.i], samplers[data.u], v.uv);
    return a + b + d + f32x4.{ xx c.x, 0, 0, 0 };
 } @fragment
 
@@ -2736,7 +2736,7 @@ TestFragmentBranching :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
    if (data.i < 0) {
       color = data.v4;
    } else {
-      color = texture(images[data.i], samplers[data.u], v.uv);
+      color = ImageSample(images[data.i], samplers[data.u], v.uv);
    }
    return color;
 } @fragment
@@ -3281,14 +3281,14 @@ TestFloatToIntCasts :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 TestTextureLodLiteral :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
    using spirvIntrinsics;
-   a := texturelod(images[data.i], samplers[data.u], v.uv, 2);
-   b := texture(images[data.i], samplers[data.u], f32x2.{ 0.5, 0.5 });
+   a := ImageSampleLod(images[data.i], samplers[data.u], v.uv, 2);
+   b := ImageSample(images[data.i], samplers[data.u], f32x2.{ 0.5, 0.5 });
    return f32x4.{ a.x + b.x, a.y, a.z, b.w };
 } @fragment
 
 TestTextureInt :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
    using spirvIntrinsics;
-   c := textures32(images[data.i], samplers[data.u], v.uv);
+   c := ImageSamples32(images[data.i], samplers[data.u], v.uv);
    return f32x4.{ 0, 0, 0, cast(f32) c.w };
 } @fragment
 
@@ -4964,7 +4964,7 @@ TestSubgroupQuads :: (data: *TestSubgroupData) {
 TestFragmentQuads :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
    using spirvIntrinsics;
    color: f32x4;
-   if SubgroupQuadAny(v.uv.x > 0.5)  color = texture(images[0], samplers[0], v.uv);
+   if SubgroupQuadAny(v.uv.x > 0.5)  color = ImageSample(images[0], samplers[0], v.uv);
    color = (color + SubgroupQuadSwapHorizontal(color)) * 0.5;
    return (color + SubgroupQuadSwapVertical(color)) * 0.5;
 } @fragment
@@ -5121,13 +5121,13 @@ TestTextureData :: struct {
 
 TestTextureFunctions :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
    using spirvIntrinsics;
-   c := texturebias(images[data.image], samplers[data.sampler], v.uv, 0.5);
-   c += texturegrad(images[data.image], samplers[data.sampler], v.uv, ddx(v.uv), ddy(v.uv));
-   c += texturegather(images[data.image], samplers[data.sampler], v.uv, 1);   // the component must be a constant
-   c.x += texturecmp(images[data.depth], samplers[data.sampler], v.uv, 0.5) + texturecmplod(images[data.depth], samplers[data.sampler], v.uv, 0.5, 0);
-   c += texelfetch(images[data.image], .{ 1, 2 }, 0);
-   data.size = texturesize(images[data.image], 0) + ImageSize(images[data.storage]);
-   data.count = texturelevels(images[data.image]) + texelfetchs32(images[data.image], data.size, 1).x;
+   c := ImageSampleBias(images[data.image], samplers[data.sampler], v.uv, 0.5);
+   c += ImageSampleGrad(images[data.image], samplers[data.sampler], v.uv, ddx(v.uv), ddy(v.uv));
+   c += ImageGather(images[data.image], samplers[data.sampler], v.uv, 1);   // the component must be a constant
+   c.x += ImageSampleDref(images[data.depth], samplers[data.sampler], v.uv, 0.5) + ImageSampleDrefLod(images[data.depth], samplers[data.sampler], v.uv, 0.5, 0);
+   c += ImageFetch(images[data.image], .{ 1, 2 }, 0);
+   data.size = ImageQuerySizeLod(images[data.image], 0) + ImageQuerySize(images[data.storage]);
+   data.count = ImageQueryLevels(images[data.image]) + ImageFetchs32(images[data.image], data.size, 1).x;
    c += ImageRead(images[data.storage], data.size);
    return c;
 } @fragment
@@ -5137,73 +5137,99 @@ TestTextureIndexFunctions :: (v: TestOut, p: TestPrim, data: *TestTextureData) -
    using spirvIntrinsics;
    image   := cast(u32) data.image;
    sampler := cast(u32) data.sampler;
-   c := texturebias(image, sampler, v.uv, 0.5);
-   c += texturegrad(image, sampler, v.uv, ddx(v.uv), ddy(v.uv));
-   c += texturegather(image, sampler, v.uv, 2);
-   c.x += texturecmp(cast(u32) data.depth, sampler, v.uv, 0.5) + texturecmplod(cast(u32) data.depth, sampler, v.uv, 0.5, 0);
-   c += texelfetch(image, .{ 1, 2 }, 0);
-   data.size = texturesize(image, 0) + ImageSize(cast(u32) data.storage);
-   data.count = texturelevels(image) + texelfetchs32(image, data.size, 1).x;
+   c := ImageSampleBias(image, sampler, v.uv, 0.5);
+   c += ImageSampleGrad(image, sampler, v.uv, ddx(v.uv), ddy(v.uv));
+   c += ImageGather(image, sampler, v.uv, 2);
+   c.x += ImageSampleDref(cast(u32) data.depth, sampler, v.uv, 0.5) + ImageSampleDrefLod(cast(u32) data.depth, sampler, v.uv, 0.5, 0);
+   c += ImageFetch(image, .{ 1, 2 }, 0);
+   data.size = ImageQuerySizeLod(image, 0) + ImageQuerySize(cast(u32) data.storage);
+   data.count = ImageQueryLevels(image) + ImageFetchs32(image, data.size, 1).x;
    c += ImageRead(cast(u32) data.storage, data.size);
    return c;
 } @fragment
 
 TestTextureNamedArguments :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
    using spirvIntrinsics;
-   c := texture(uv = v.uv, sampler = samplers[data.sampler], image = images[data.image]);
-   c += texturelod(lod = data.f, uv = v.uv, image = images[data.image], sampler = samplers[data.sampler]);
-   c += texturegrad(images[data.image], samplers[data.sampler], ddy = ddy(v.uv), ddx = ddx(v.uv), uv = v.uv);
-   c += texture(uv = v.uv, samplerIndex = cast(u32) data.sampler, imageIndex = cast(u32) data.image);
+   c := ImageSample(uv = v.uv, sampler = samplers[data.sampler], image = images[data.image]);
+   c += ImageSampleLod(lod = data.f, uv = v.uv, image = images[data.image], sampler = samplers[data.sampler]);
+   c += ImageSampleGrad(images[data.image], samplers[data.sampler], ddy = ddy(v.uv), ddx = ddx(v.uv), uv = v.uv);
+   c += ImageSample(uv = v.uv, samplerIndex = cast(u32) data.sampler, imageIndex = cast(u32) data.image);
    return c;
 } @fragment
 
 // the operands of a sampling function can branch (&& and ||). spirv requires the sampled image to be in the block it is used in, so it is made after them
 TestTextureBranchingOperands :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
    using spirvIntrinsics;
-   c := texturebias(images[data.image], samplers[data.sampler], v.uv, cast(f32) (data.f > 0 && data.count > 0));
-   c += texturelod(images[data.image], samplers[data.sampler], v.uv, cast(f32) (data.f > 0 || data.count > 0));
-   c += texture(images[data.image], samplers[data.sampler], ifx data.f > 0 && data.count > 0 then v.uv else ddx(v.uv));
-   c.x += texturecmplod(images[data.depth], samplers[data.sampler], v.uv, 0.5, cast(f32) (data.count > 0 && data.f > 1));
+   c := ImageSampleBias(images[data.image], samplers[data.sampler], v.uv, cast(f32) (data.f > 0 && data.count > 0));
+   c += ImageSampleLod(images[data.image], samplers[data.sampler], v.uv, cast(f32) (data.f > 0 || data.count > 0));
+   c += ImageSample(images[data.image], samplers[data.sampler], ifx data.f > 0 && data.count > 0 then v.uv else ddx(v.uv));
+   c.x += ImageSampleDrefLod(images[data.depth], samplers[data.sampler], v.uv, 0.5, cast(f32) (data.count > 0 && data.f > 1));
    return c;
 } @fragment
 
-// 3D, cube and 2D array images. the name of the 2D function + 3d, cube or array
+// 3D, cube and 2D array images. the name of the 2D function + 3D, Cube or Array
 TestTextureKinds :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
    using spirvIntrinsics;
    uvw := f32x3.{ v.uv.x, v.uv.y, data.f };
-   c := texture3d(images[data.image], samplers[data.sampler], uvw);
-   c += texturelod3d(images[data.image], samplers[data.sampler], uvw, 1) + texturebias3d(images[data.image], samplers[data.sampler], uvw, 0.5);
-   c += texturegrad3d(images[data.image], samplers[data.sampler], uvw, ddx(uvw), ddy(uvw));
-   c += texelfetch3d(images[data.image], .{ 1, 2, 3 }, 0);
+   c := ImageSample3D(images[data.image], samplers[data.sampler], uvw);
+   c += ImageSampleLod3D(images[data.image], samplers[data.sampler], uvw, 1) + ImageSampleBias3D(images[data.image], samplers[data.sampler], uvw, 0.5);
+   c += ImageSampleGrad3D(images[data.image], samplers[data.sampler], uvw, ddx(uvw), ddy(uvw));
+   c += ImageFetch3D(images[data.image], .{ 1, 2, 3 }, 0);
 
-   c += texturecube(images[data.image], samplers[data.sampler], uvw) + texturelodcube(images[data.image], samplers[data.sampler], uvw, 2);
-   c += texturebiascube(images[data.image], samplers[data.sampler], uvw, 1) + texturegradcube(images[data.image], samplers[data.sampler], uvw, ddx(uvw), ddy(uvw));
-   c += texturegathercube(images[data.image], samplers[data.sampler], uvw, 0);
-   c.x += texturecmpcube(images[data.depth], samplers[data.sampler], uvw, 0.5) + texturecmplodcube(images[data.depth], samplers[data.sampler], uvw, 0.5, 0);
+   c += ImageSampleCube(images[data.image], samplers[data.sampler], uvw) + ImageSampleLodCube(images[data.image], samplers[data.sampler], uvw, 2);
+   c += ImageSampleBiasCube(images[data.image], samplers[data.sampler], uvw, 1) + ImageSampleGradCube(images[data.image], samplers[data.sampler], uvw, ddx(uvw), ddy(uvw));
+   c += ImageGatherCube(images[data.image], samplers[data.sampler], uvw, 0);
+   c.x += ImageSampleDrefCube(images[data.depth], samplers[data.sampler], uvw, 0.5) + ImageSampleDrefLodCube(images[data.depth], samplers[data.sampler], uvw, 0.5, 0);
 
-   c += texturearray(images[data.image], samplers[data.sampler], v.uv, 2) + texturelodarray(images[data.image], samplers[data.sampler], v.uv, 2, 1);
-   c += texturebiasarray(images[data.image], samplers[data.sampler], v.uv, 2, 0.5) + texturegradarray(images[data.image], samplers[data.sampler], v.uv, 2, ddx(v.uv), ddy(v.uv));
-   c += texturegatherarray(images[data.image], samplers[data.sampler], v.uv, 1, 3);
-   c.x += texturecmparray(images[data.depth], samplers[data.sampler], v.uv, 1, 0.5) + texturecmplodarray(images[data.depth], samplers[data.sampler], v.uv, 1, 0.5, 0);
-   c += texelfetcharray(images[data.image], .{ 1, 2 }, 3, 0);
+   c += ImageSampleArray(images[data.image], samplers[data.sampler], v.uv, 2) + ImageSampleLodArray(images[data.image], samplers[data.sampler], v.uv, 2, 1);
+   c += ImageSampleBiasArray(images[data.image], samplers[data.sampler], v.uv, 2, 0.5) + ImageSampleGradArray(images[data.image], samplers[data.sampler], v.uv, 2, ddx(v.uv), ddy(v.uv));
+   c += ImageGatherArray(images[data.image], samplers[data.sampler], v.uv, 1, 3);
+   c.x += ImageSampleDrefArray(images[data.depth], samplers[data.sampler], v.uv, 1, 0.5) + ImageSampleDrefLodArray(images[data.depth], samplers[data.sampler], v.uv, 1, 0.5, 0);
+   c += ImageFetchArray(images[data.image], .{ 1, 2 }, 3, 0);
 
-   size3 := texturesize3d(images[data.image], 0) + texturesizearray(images[data.image], 0);
-   data.size = texturesizecube(images[data.image], 0) + s32x2.{ size3.x, size3.z };
-   data.count = texturelevels3d(images[data.image]) + texturelevelscube(images[data.image]) + texturelevelsarray(images[data.image]);
-   c += texturecube(cast(u32) data.image, cast(u32) data.sampler, uvw);   // the indices in the heaps
+   size3 := ImageQuerySizeLod3D(images[data.image], 0) + ImageQuerySizeLodArray(images[data.image], 0);
+   data.size = ImageQuerySizeLodCube(images[data.image], 0) + s32x2.{ size3.x, size3.z };
+   data.count = ImageQueryLevels3D(images[data.image]) + ImageQueryLevelsCube(images[data.image]) + ImageQueryLevelsArray(images[data.image]);
+   c += ImageSampleCube(cast(u32) data.image, cast(u32) data.sampler, uvw);   // the indices in the heaps
    return c;
 } @fragment
+
+// the lod that ImageSample would use, and the depth compare of 4 texels
+TestImageQueryLodAndDrefGather :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
+   using spirvIntrinsics;
+   uvw := f32x3.{ v.uv.x, v.uv.y, data.f };
+   lod := ImageQueryLod(images[data.image], samplers[data.sampler], v.uv);
+   lod += ImageQueryLod3D(images[data.image], samplers[data.sampler], uvw) + ImageQueryLodCube(images[data.image], samplers[data.sampler], uvw);
+   lod += ImageQueryLodArray(images[data.image], samplers[data.sampler], v.uv);
+   lod += ImageQueryLod(cast(u32) data.image, cast(u32) data.sampler, v.uv);   // the indices in the heaps
+
+   // ImageSample with a lod that is sharper than the automatic one
+   c := ImageSampleLod(images[data.image], samplers[data.sampler], v.uv, max(lod.x - 1, 0.0));
+
+   c += ImageDrefGather(images[data.depth], samplers[data.sampler], v.uv, 0.5);
+   c += ImageDrefGatherCube(images[data.depth], samplers[data.sampler], uvw, 0.5) + ImageDrefGatherArray(images[data.depth], samplers[data.sampler], v.uv, 2, 0.5);
+   c += ImageDrefGather(cast(u32) data.depth, cast(u32) data.sampler, v.uv, cast(f32) (data.f > 0 && data.count > 0));
+   return c;
+} @fragment
+
+// ImageDrefGather doesnt need derivatives, so it is in every stage
+TestComputeDrefGather :: (data: *TestTextureData) {
+   using spirvIntrinsics;
+   uv := f32x2.{ cast(f32) globalinvocationid.x, cast(f32) globalinvocationid.y } / 64;
+   lit := ImageDrefGather(images[data.depth], samplers[data.sampler], uv, data.f);
+   data.f = (lit.x + lit.y + lit.z + lit.w) * 0.25;
+} @compute @8_8
 
 // multisampled 2D images: one sample of a texel. the sample index takes the place of the lod
 TestTexelFetchMultisampled :: (data: *TestTextureData) {
    using spirvIntrinsics;
    coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
    c := f32x4.{};
-   for 0..3  c += texelfetchms(images[data.image], coordinate, xx it);
-   c += texelfetchms(cast(u32) data.image, coordinate, data.count);   // the index in the heap
-   data.count = texelfetchmss32(images[data.depth], coordinate, 2).x;
-   data.size = texturesizems(images[data.image]) + texturesizems(cast(u32) data.depth);
-   data.count += texturesamplesms(images[data.image]) + texturesamplesms(cast(u32) data.depth);
+   for 0..3  c += ImageFetchMS(images[data.image], coordinate, xx it);
+   c += ImageFetchMS(cast(u32) data.image, coordinate, data.count);   // the index in the heap
+   data.count = ImageFetchMSs32(images[data.depth], coordinate, 2).x;
+   data.size = ImageQuerySizeMS(images[data.image]) + ImageQuerySizeMS(cast(u32) data.depth);
+   data.count += ImageQuerySamples(images[data.image]) + ImageQuerySamples(cast(u32) data.depth);
    data.f = c.x;
 } @compute @8_8
 
@@ -5330,7 +5356,7 @@ TestImageAtomicsFloat :: (data: *TestImageAtomicsData) {
 
 TestStorageImageReadWrite :: (data: *TestTextureData) {
    using spirvIntrinsics;
-   c := texturegrad(images[data.image], samplers[data.sampler], .{ 0, 0 }, .{ 0, 0 }, .{ 1, 1 });
+   c := ImageSampleGrad(images[data.image], samplers[data.sampler], .{ 0, 0 }, .{ 0, 0 }, .{ 1, 1 });
    coordinate := s32x2.{ xx globalinvocationid.x, xx globalinvocationid.y };
    ImageWrite(images[data.storage], coordinate, ImageRead(images[data.storage], coordinate) + c);
 } @compute @8_8
@@ -5829,9 +5855,9 @@ TestIntrinsicsDotMesh :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 } @mesh @3_1_1 @3_1 @triangles
 
 TestIntrinsicsDotFragment :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
-   color := spirvIntrinsics.texture(spirvIntrinsics.images[data.u], spirvIntrinsics.samplers[data.u + 1], v.uv);
-   color += spirvIntrinsics.texture(data.u, data.u + 2, v.uv);
-   color.x += cast(f32) spirvIntrinsics.texturesize(spirvIntrinsics.images[data.u], 0).x;
+   color := spirvIntrinsics.ImageSample(spirvIntrinsics.images[data.u], spirvIntrinsics.samplers[data.u + 1], v.uv);
+   color += spirvIntrinsics.ImageSample(data.u, data.u + 2, v.uv);
+   color.x += cast(f32) spirvIntrinsics.ImageQuerySizeLod(spirvIntrinsics.images[data.u], 0).x;
    spirvIntrinsics.fragdepth = spirvIntrinsics.fragcoord.z;
    if (!spirvIntrinsics.frontfacing) spirvIntrinsics.discard();
    return color;
@@ -5872,9 +5898,9 @@ TestIntrinsicsUsingMesh :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
 
 TestIntrinsicsUsingFragment :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
    using spirvIntrinsics;
-   color := texture(images[data.u], samplers[data.u + 1], v.uv);
-   color += texture(data.u, data.u + 2, v.uv);
-   color.x += cast(f32) texturesize(images[data.u], 0).x;
+   color := ImageSample(images[data.u], samplers[data.u + 1], v.uv);
+   color += ImageSample(data.u, data.u + 2, v.uv);
+   color.x += cast(f32) ImageQuerySizeLod(images[data.u], 0).x;
    fragdepth = fragcoord.z;
    if (!frontfacing) discard();
    return color;

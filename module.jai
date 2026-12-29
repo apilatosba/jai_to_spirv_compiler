@@ -4,8 +4,8 @@
 // Math also declares PI, so dont declare your own, use that one.
 //
 //
-// a shader uses the intrinsics (texture, meshvertices, workgroupid, RayFlags...) through spirvIntrinsics. the module only exports it, the vector and matrix types (and their operators), the types of the intrinsics (RayFlags, RayQuery, HitObject, RayQueryCommitted, RayQueryCandidate, MemorySemantics), and ShaderType and PrimitiveTopology:
-// using spirvIntrinsics; at the top of the procedure, or spirvIntrinsics.texture(...). see spirvIntrinsics in language.jai.
+// a shader uses the intrinsics (ImageSample, meshvertices, workgroupid, RayFlags...) through spirvIntrinsics. the module only exports it, the vector and matrix types (and their operators), the types of the intrinsics (RayFlags, RayQuery, HitObject, RayQueryCommitted, RayQueryCandidate, MemorySemantics), and ShaderType and PrimitiveTopology:
+// using spirvIntrinsics; at the top of the procedure, or spirvIntrinsics.ImageSample(...). see spirvIntrinsics in language.jai.
 //
 //
 // the module is two parts:

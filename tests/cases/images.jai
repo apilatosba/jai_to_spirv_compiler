@@ -118,3 +118,93 @@ Images_OneComponent :: (data: *ImageTestData) {
          ExpectAll(data, right);
    }
 } @imagetest
+
+//
+// ImageDrefGather. every invocation gathers 4 other texels, with references between all the depths
+//
+
+#scope_file
+
+// the texel with the smallest x and y of the 4 texels that an invocation gathers
+GatherTexel :: (invocation: s32) -> s32x2 { return s32x2.{ invocation % 8 * 7 + 3, invocation / 8 * 6 + 2 }; }
+
+// the corner that the 4 texels share
+GatherUv :: (texel: s32x2) -> f32x2 { return spirvIntrinsics.vectorcast(f32x2, texel + 1) / IMAGE_SIZE; }
+
+// the order of the 4 texels is what vulkan says: (0, 1), (1, 1), (1, 0), (0, 0)
+ExpectedGather :: (texel: s32x2, layer: s32, reference: f32) -> f32x4 {
+   Lit :: (reference: f32, depth: f32) -> f32 { return ifx reference < depth then cast(f32) 1 else 0; }
+   return f32x4.{
+      Lit(reference, TestDepth(texel.x,     texel.y + 1, layer)),
+      Lit(reference, TestDepth(texel.x + 1, texel.y + 1, layer)),
+      Lit(reference, TestDepth(texel.x + 1, texel.y,     layer)),
+      Lit(reference, TestDepth(texel.x,     texel.y,     layer)),
+   };
+}
+
+Reference :: (i: s32) -> f32 { return (cast(f32) i + 0.5) / 16; }
+
+// the direction to a place on a face of a cube, the inverse of the table in the vulkan spec (cube map face selection)
+CubeDirection :: (face: s32, uv: f32x2) -> f32x3 {
+   a := uv.x * 2 - 1;
+   b := uv.y * 2 - 1;
+   if face == {
+      case 0; return f32x3.{  1, -b, -a };
+      case 1; return f32x3.{ -1, -b,  a };
+      case 2; return f32x3.{  a,  1,  b };
+      case 3; return f32x3.{  a, -1, -b };
+      case 4; return f32x3.{  a, -b,  1 };
+   }
+   return f32x3.{ -a, -b, -1 };
+}
+
+#scope_export
+
+Images_DrefGather :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   if (data.stage != 2) return;
+
+   texel := GatherTexel(xx localinvocationindex);
+   right := true;
+   for i: 0..15  if (any(ImageDrefGather(images[IMAGE_DEPTH], samplers[SAMPLER_DEPTH_LESS], GatherUv(texel), Reference(xx i)) != ExpectedGather(texel, 0, Reference(xx i))))  right = false;
+   ExpectAll(data, right);
+
+   // the depths are 8, 13, 10, 5 (/ 16). by the indices in the heaps
+   if (localinvocationindex != 0) return;
+   lit := ImageDrefGather(IMAGE_DEPTH, SAMPLER_DEPTH_LESS, GatherUv(texel), 9.5 / 16);
+   Expect(data, lit.x.(s64), 0);
+   Expect(data, lit.y.(s64), 1);
+   Expect(data, lit.z.(s64), 1);
+   Expect(data, lit.w.(s64), 0);
+} @imagetest
+
+Images_DrefGatherArray :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   if (data.stage != 2) return;
+
+   texel := GatherTexel(xx localinvocationindex);
+   right := true;
+   for layer: 0..5 {
+      for i: 0..15  if (any(ImageDrefGatherArray(images[IMAGE_DEPTH_ARRAY], samplers[SAMPLER_DEPTH_LESS], GatherUv(texel), xx layer, Reference(xx i)) != ExpectedGather(texel, xx layer, Reference(xx i))))  right = false;
+   }
+   ExpectAll(data, right);
+} @imagetest
+
+Images_DrefGatherCube :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   if (data.stage != 2) return;
+
+   texel := GatherTexel(xx localinvocationindex);
+   right := true;
+   for face: 0..5 {
+      direction := CubeDirection(xx face, GatherUv(texel));
+      for i: 0..15  if (any(ImageDrefGatherCube(images[IMAGE_DEPTH_CUBE], samplers[SAMPLER_DEPTH_LESS], direction, Reference(xx i)) != ExpectedGather(texel, xx face, Reference(xx i))))  right = false;
+   }
+   ExpectAll(data, right);
+} @imagetest
+
+Images_QueryLodInCompute :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   lod := ImageQueryLod(images[0], samplers[0], .{ 0.5, 0.5 });
+   data.count = cast(s32) lod.x;
+} @compileerror @"ImageQueryLod only exists in fragment shaders"

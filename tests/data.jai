@@ -65,7 +65,7 @@ ImageTestData :: struct {
 
 IMAGE_TEST_INVOCATIONS :: 64;
 
-// the indices of the images in the heap. they are 2D storage images of 64x64. the order is the order of IMAGE_FORMATS in gpu.jai
+// the indices of the images in the heap. they are 2D storage images of IMAGE_SIZE x IMAGE_SIZE. the order is the order of IMAGE_FORMATS in gpu.jai
 IMAGE_R32_SINT:            u32 : 0;
 IMAGE_R32_UINT:            u32 : 1;
 IMAGE_R64_SINT:            u32 : 2;
@@ -75,6 +75,19 @@ IMAGE_R32G32B32A32_SFLOAT: u32 : 5;
 IMAGE_R32G32B32A32_SINT:   u32 : 6;
 IMAGE_R32G32B32A32_UINT:   u32 : 7;
 IMAGE_R8G8B8A8_UNORM:      u32 : 8;
+
+// the depth image as 2D (layer 0), 2D array and cube. it is a sampled image of 6 layers, TestDepth is what is in it. the order is the order of DEPTH_VIEWS in gpu.jai
+IMAGE_DEPTH:               u32 : 9;
+IMAGE_DEPTH_ARRAY:         u32 : 10;
+IMAGE_DEPTH_CUBE:          u32 : 11;
+
+// the index of the sampler in its heap. the result of its compare is 1 if reference < depth
+SAMPLER_DEPTH_LESS:        u32 : 0;
+
+IMAGE_SIZE :: 64;
+
+// 0, 1/16, ... 15/16. the 4 texels of a gather are all different
+TestDepth :: (x: s32, y: s32, layer: s32) -> f32 { return cast(f32) ((x * 5 + y * 3 + layer * 7) % 16) / 16; }
 
 // not atomic, only one invocation can call these
 Expect :: (data: *ImageTestData, got: s64, want: s64) {

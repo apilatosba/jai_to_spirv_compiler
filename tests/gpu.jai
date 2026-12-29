@@ -138,11 +138,11 @@ InitializeGpu :: (deviceIndex: int) {
    Check(vkCreateFence(device, *fenceInfo, null, *fence));
 }
 
-AllocateGpuMemory :: (size: int, isDescriptorHeap := false) -> cpu: *void, gpu: u64 {
+AllocateGpuMemory :: (size: int, isDescriptorHeap := false) -> cpu: *void, gpu: u64, VkBuffer {
    bufferInfo: VkBufferCreateInfo = .{
       sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       size = xx size,
-      usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+      usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
    };
    if (isDescriptorHeap)  bufferInfo.usage |= VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT;
    buffer: VkBuffer;
@@ -183,7 +183,7 @@ AllocateGpuMemory :: (size: int, isDescriptorHeap := false) -> cpu: *void, gpu: 
       sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
       buffer = buffer,
    };
-   return cpu, vkGetBufferDeviceAddress(device, *addressInfo);
+   return cpu, vkGetBufferDeviceAddress(device, *addressInfo), buffer;
 }
 
 // one invocation of the shader. false if it didnt finish in time
@@ -201,12 +201,7 @@ Run :: (spirv: string, address: u64) -> bool {
    Check(vkCreateShadersEXT(device, 1, *shaderInfo, null, *shader));
    defer vkDestroyShaderEXT(device, shader, null);
 
-   Check(vkResetCommandPool(device, commandPool, 0));
-   beginInfo: VkCommandBufferBeginInfo = .{
-      sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-      flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-   };
-   Check(vkBeginCommandBuffer(commandBuffer, *beginInfo));
+   BeginCommands();
 
    stage: VkShaderStageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
    vkCmdBindShadersEXT(commandBuffer, 1, *stage, *shader);
@@ -215,7 +210,7 @@ Run :: (spirv: string, address: u64) -> bool {
       data = .{ *address, size_of(u64) },
    };
    vkCmdPushDataEXT(commandBuffer, *pushData);
-   if (images.count)  BindImages();
+   if (resourceHeap.size)  BindHeaps();
    vkCmdDispatch(commandBuffer, 1, 1, 1);
 
    barrier: VkMemoryBarrier2 = .{
@@ -231,75 +226,73 @@ Run :: (spirv: string, address: u64) -> bool {
       pMemoryBarriers = *barrier,
    };
    vkCmdPipelineBarrier2(commandBuffer, *dependency);
-   Check(vkEndCommandBuffer(commandBuffer));
-
-   Check(vkResetFences(device, 1, *fence));
-   submit: VkSubmitInfo = .{
-      sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-      commandBufferCount = 1,
-      pCommandBuffers = *commandBuffer,
-   };
-   Check(vkQueueSubmit(queue, 1, *submit, fence));
-   return vkWaitForFences(device, 1, *fence, 1, 5_000_000_000) == VK_SUCCESS;
+   return SubmitCommands();
 }
 
-// one storage image for each of IMAGE_FORMATS, and the descriptor heap they are in. the index of an image in the heap is its index in IMAGE_FORMATS
-CreateImages :: () {
+// what the @imagetest cases use, their indices in the heaps are in data.jai:
+//    one storage image for each of IMAGE_FORMATS
+//    the depth image, once for each of DEPTH_VIEWS. depths is what is in it: x first, then y, then the layer
+//    a sampler that compares, the result is 1 if reference < depth
+CreateImages :: (depths: [] float32) {
    heapProperties: VkPhysicalDeviceDescriptorHeapPropertiesEXT;
    properties: VkPhysicalDeviceProperties2 = .{ pNext = *heapProperties };
    vkGetPhysicalDeviceProperties2(physicalDevice, *properties);
+   {
+      using heapProperties;
+      resourceHeap = CreateHeap(IMAGE_FORMATS.count + DEPTH_VIEWS.count, imageDescriptorSize, imageDescriptorAlignment, resourceHeapAlignment, minResourceHeapReservedRange);
+      samplerHeap  = CreateHeap(1, samplerDescriptorSize, samplerDescriptorAlignment, samplerHeapAlignment, minSamplerHeapReservedRange);
+   }
 
-   Align :: (x: u64, alignment: u64) -> u64 { return (x + alignment - 1) / alignment * alignment; }
-   stride := Align(heapProperties.imageDescriptorSize, heapProperties.imageDescriptorAlignment);
-   heapReservedSize = heapProperties.minResourceHeapReservedRange; // the driver uses this part of the heap, it is at the end
-   heapSize = Align(stride * IMAGE_FORMATS.count + heapReservedSize, heapProperties.resourceHeapAlignment);
-   heap, heapGpuAddress := AllocateGpuMemory(xx heapSize, isDescriptorHeap = true);
-   heapAddress = heapGpuAddress;
-   assert(heapAddress % heapProperties.resourceHeapAlignment == 0);
+   BeginCommands();
 
    for IMAGE_FORMATS {
-      imageInfo: VkImageCreateInfo = .{
-         imageType = VK_IMAGE_TYPE_2D,
-         format = it,
-         extent = .{ IMAGE_SIZE, IMAGE_SIZE, 1 },
-         mipLevels = 1,
-         arrayLayers = 1,
-         samples = VK_SAMPLE_COUNT_1_BIT,
-         tiling = VK_IMAGE_TILING_OPTIMAL,
-         usage = VK_IMAGE_USAGE_STORAGE_BIT,
-         initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-      };
-      image: VkImage;
-      Check(vkCreateImage(device, *imageInfo, null, *image));
-      array_add(*images, image);
-
-      requirements: VkMemoryRequirements;
-      vkGetImageMemoryRequirements(device, image, *requirements);
-      type: u32 = 0; // any memory type that the image can be in
-      while ((requirements.memoryTypeBits >> type) & 1) == 0  type += 1;
-      allocateInfo: VkMemoryAllocateInfo = .{ allocationSize = requirements.size, memoryTypeIndex = type };
-      memory: VkDeviceMemory;
-      Check(vkAllocateMemory(device, *allocateInfo, null, *memory));
-      Check(vkBindImageMemory(device, image, memory, 0));
-
-      viewInfo: VkImageViewCreateInfo = .{
-         image = image,
-         viewType = VK_IMAGE_VIEW_TYPE_2D,
-         format = it,
-         subresourceRange = .{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-      };
-      imageDescriptor: VkImageDescriptorInfoEXT = .{ pView = *viewInfo, layout = VK_IMAGE_LAYOUT_GENERAL };
-      descriptor: VkResourceDescriptorInfoEXT = .{ type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE };
-      descriptor.data.pImage = *imageDescriptor;
-      range: VkHostAddressRangeEXT = .{ address = heap + cast(s64) stride * it_index, size = heapProperties.imageDescriptorSize };
-      Check(vkWriteResourceDescriptorsEXT(device, 1, *descriptor, *range));
+      image := CreateImage(it, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+      ChangeLayout(image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+      WriteImageDescriptor(it_index, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, image, it, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1);
    }
+
+   // the depth image. a cube map is 6 layers
+   {
+      assert(depths.count == IMAGE_SIZE * IMAGE_SIZE * 6, "depths.count: %", depths.count);
+      upload, gpuAddress, buffer := AllocateGpuMemory(depths.count * size_of(float32));
+      memcpy(upload, depths.data, depths.count * size_of(float32));
+
+      image := CreateImage(VK_FORMAT_D32_SFLOAT, 6, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT);
+      ChangeLayout(image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+      region: VkBufferImageCopy = .{
+         imageSubresource = .{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 6 },
+         imageExtent = .{ IMAGE_SIZE, IMAGE_SIZE, 1 },
+      };
+      vkCmdCopyBufferToImage(commandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, *region);
+      ChangeLayout(image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+
+      for DEPTH_VIEWS {
+         layers: u32 = 6;
+         if (it == VK_IMAGE_VIEW_TYPE_2D)  layers = 1;
+         WriteImageDescriptor(IMAGE_FORMATS.count + it_index, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, image, VK_FORMAT_D32_SFLOAT, it, VK_IMAGE_ASPECT_DEPTH_BIT, layers);
+      }
+   }
+
+   ok := SubmitCommands();
+   assert(ok, "the images are not initialized, the gpu didnt finish");
+
+   samplerInfo: VkSamplerCreateInfo = .{
+      magFilter = VK_FILTER_NEAREST,
+      minFilter = VK_FILTER_NEAREST,
+      addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      compareEnable = 1,
+      compareOp = VK_COMPARE_OP_LESS,
+   };
+   range := GetDescriptor(samplerHeap, 0);
+   Check(vkWriteSamplerDescriptorsEXT(device, 1, *samplerInfo, *range));
 }
 
 #scope_file
 
 IMAGE_SIZE     :: 64;
-IMAGE_FORMATS  :: VkFormat.[ // the indices are in data.jai
+IMAGE_FORMATS  :: VkFormat.[
    VK_FORMAT_R32_SINT,
    VK_FORMAT_R32_UINT,
    VK_FORMAT_R64_SINT,
@@ -310,38 +303,129 @@ IMAGE_FORMATS  :: VkFormat.[ // the indices are in data.jai
    VK_FORMAT_R32G32B32A32_UINT,
    VK_FORMAT_R8G8B8A8_UNORM,
 ];
+DEPTH_VIEWS    :: VkImageViewType.[VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_CUBE];
 
-images:              [..] VkImage;
-imagesHaveLayout:    bool;
-heapAddress:         u64;
-heapSize:            u64;
-heapReservedSize:    u64;
+DescriptorHeap :: struct {
+   cpu:              *void;
+   gpu:              u64;
+   size:             u64;
+   reservedSize:     u64; // the driver uses this part of the heap, it is at the end
+   descriptorSize:   u64;
+   stride:           u64;
+}
 
-// records the bind of the heap, and the first time the layout of the images
-BindImages :: () {
-   if !imagesHaveLayout {
-      imagesHaveLayout = true;
-      for images {
-         barrier: VkImageMemoryBarrier2 = .{
-            srcStageMask = VK_PIPELINE_STAGE_2_NONE,
-            dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
-            oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            newLayout = VK_IMAGE_LAYOUT_GENERAL,
-            image = it,
-            subresourceRange = .{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
-         };
-         dependency: VkDependencyInfo = .{ imageMemoryBarrierCount = 1, pImageMemoryBarriers = *barrier };
-         vkCmdPipelineBarrier2(commandBuffer, *dependency);
-      }
+resourceHeap:  DescriptorHeap;
+samplerHeap:   DescriptorHeap;
+
+CreateHeap :: (count: int, descriptorSize: u64, descriptorAlignment: u64, heapAlignment: u64, reservedSize: u64) -> DescriptorHeap {
+   Align :: (x: u64, alignment: u64) -> u64 { return (x + alignment - 1) / alignment * alignment; }
+
+   heap: DescriptorHeap;
+   heap.descriptorSize = descriptorSize;
+   heap.stride = Align(descriptorSize, descriptorAlignment);
+   heap.reservedSize = reservedSize;
+   heap.size = Align(heap.stride * cast(u64) count + reservedSize, heapAlignment);
+   heap.cpu, heap.gpu = AllocateGpuMemory(xx heap.size, isDescriptorHeap = true);
+   assert(heap.gpu % heapAlignment == 0);
+   return heap;
+}
+
+GetDescriptor :: (heap: DescriptorHeap, index: int) -> VkHostAddressRangeEXT {
+   return .{ address = heap.cpu + cast(s64) heap.stride * index, size = heap.descriptorSize };
+}
+
+BindHeaps :: () {
+   BindInfo :: (heap: DescriptorHeap) -> VkBindHeapInfoEXT {
+      return .{
+         heapRange = .{ address = heap.gpu, size = heap.size },
+         reservedRangeOffset = heap.size - heap.reservedSize,
+         reservedRangeSize = heap.reservedSize,
+      };
    }
 
-   bindInfo: VkBindHeapInfoEXT = .{
-      heapRange = .{ address = heapAddress, size = heapSize },
-      reservedRangeOffset = heapSize - heapReservedSize,
-      reservedRangeSize = heapReservedSize,
+   resources := BindInfo(resourceHeap);
+   samplers  := BindInfo(samplerHeap);
+   vkCmdBindResourceHeapEXT(commandBuffer, *resources);
+   vkCmdBindSamplerHeapEXT(commandBuffer, *samplers);
+}
+
+CreateImage :: (format: VkFormat, layers: u32, usage: VkImageUsageFlagBits, flags: VkImageCreateFlagBits = 0) -> VkImage {
+   imageInfo: VkImageCreateInfo = .{
+      flags = flags,
+      imageType = VK_IMAGE_TYPE_2D,
+      format = format,
+      extent = .{ IMAGE_SIZE, IMAGE_SIZE, 1 },
+      mipLevels = 1,
+      arrayLayers = layers,
+      samples = VK_SAMPLE_COUNT_1_BIT,
+      tiling = VK_IMAGE_TILING_OPTIMAL,
+      usage = usage,
+      initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
    };
-   vkCmdBindResourceHeapEXT(commandBuffer, *bindInfo);
+   image: VkImage;
+   Check(vkCreateImage(device, *imageInfo, null, *image));
+
+   requirements: VkMemoryRequirements;
+   vkGetImageMemoryRequirements(device, image, *requirements);
+   type: u32 = 0; // any memory type that the image can be in
+   while ((requirements.memoryTypeBits >> type) & 1) == 0  type += 1;
+   allocateInfo: VkMemoryAllocateInfo = .{ allocationSize = requirements.size, memoryTypeIndex = type };
+   memory: VkDeviceMemory;
+   Check(vkAllocateMemory(device, *allocateInfo, null, *memory));
+   Check(vkBindImageMemory(device, image, memory, 0));
+   return image;
+}
+
+WriteImageDescriptor :: (index: int, type: VkDescriptorType, image: VkImage, format: VkFormat, viewType: VkImageViewType, aspect: VkImageAspectFlagBits, layers: u32) {
+   viewInfo: VkImageViewCreateInfo = .{
+      image = image,
+      viewType = viewType,
+      format = format,
+      subresourceRange = .{ aspect, 0, 1, 0, layers },
+   };
+   imageDescriptor: VkImageDescriptorInfoEXT = .{ pView = *viewInfo, layout = VK_IMAGE_LAYOUT_GENERAL };
+   descriptor: VkResourceDescriptorInfoEXT = .{ type = type };
+   descriptor.data.pImage = *imageDescriptor;
+   range := GetDescriptor(resourceHeap, index);
+   Check(vkWriteResourceDescriptorsEXT(device, 1, *descriptor, *range));
+}
+
+ChangeLayout :: (image: VkImage, aspect: VkImageAspectFlagBits, from: VkImageLayout, to: VkImageLayout) {
+   barrier: VkImageMemoryBarrier2 = .{
+      srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+      dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+      oldLayout = from,
+      newLayout = to,
+      image = image,
+      subresourceRange = .{ aspect, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS },
+   };
+   dependency: VkDependencyInfo = .{ imageMemoryBarrierCount = 1, pImageMemoryBarriers = *barrier };
+   vkCmdPipelineBarrier2(commandBuffer, *dependency);
+}
+
+BeginCommands :: () {
+   Check(vkResetCommandPool(device, commandPool, 0));
+   beginInfo: VkCommandBufferBeginInfo = .{
+      sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+   };
+   Check(vkBeginCommandBuffer(commandBuffer, *beginInfo));
+}
+
+// waits for them. false if they didnt finish in time
+SubmitCommands :: () -> bool {
+   Check(vkEndCommandBuffer(commandBuffer));
+
+   Check(vkResetFences(device, 1, *fence));
+   submit: VkSubmitInfo = .{
+      sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      commandBufferCount = 1,
+      pCommandBuffers = *commandBuffer,
+   };
+   Check(vkQueueSubmit(queue, 1, *submit, fence));
+   return vkWaitForFences(device, 1, *fence, 1, 5_000_000_000) == VK_SUCCESS;
 }
 
 physicalDevice:   VkPhysicalDevice;
