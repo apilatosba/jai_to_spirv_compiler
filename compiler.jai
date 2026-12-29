@@ -630,13 +630,28 @@ GenerateSubgroupIntrinsic :: (data: *CompilationData, intrinsic: *SubgroupIntrin
    operands: [..] Any;
    operands.allocator = temp;
    resultSSAId := GetNextSSAId(data);
-   scopeSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx SpvScope.Subgroup, bitSize = 32 } });
-   array_add(*operands, GetSSAId(data, .{ type = ._Type, _type = resultType }), resultSSAId, scopeSSAId);
+   array_add(*operands, GetSSAId(data, .{ type = ._Type, _type = resultType }), resultSSAId);
+   if (op == .GroupNonUniformQuadAnyKHR || op == .GroupNonUniformQuadAllKHR) {
+      RequireExtension(data, "SPV_KHR_quad_control"); // these dont take a scope, it is always the quad
+   } else {
+      array_add(*operands, ac(GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx SpvScope.Subgroup, bitSize = 32 } })));
+   }
    if (intrinsic.operation != NO_GROUP_OPERATION)  array_add(*operands, intrinsic.operation);
 
    for cpc.arguments_sorted {
       argumentSSAId := GenerateInstructions(data, it, general, function, currentFunction, .{ spirvShouldHaveBeenType = header.arguments[it_index].type });
       array_add(*operands, ac(argumentSSAId));
+   }
+
+   if (op == .GroupNonUniformQuadSwap) {
+      direction: u64;
+      if intrinsic.name == {
+         case "SubgroupQuadSwapHorizontal"; direction = 0;
+         case "SubgroupQuadSwapVertical";   direction = 1;
+         case "SubgroupQuadSwapDiagonal";   direction = 2;
+         case; assert(false, "name: %", intrinsic.name);
+      }
+      array_add(*operands, ac(GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = direction, bitSize = 32 } })));
    }
 
    WriteSingleInstructionIfReachable(function, *data.isBlockReachable, op, .. operands);
@@ -4449,6 +4464,10 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       case .GroupNonUniformLogicalAnd; #through;
       case .GroupNonUniformLogicalOr; #through;
       case .GroupNonUniformLogicalXor; #through;
+      case .GroupNonUniformQuadBroadcast; #through;
+      case .GroupNonUniformQuadSwap; #through;
+      case .GroupNonUniformQuadAnyKHR; #through;
+      case .GroupNonUniformQuadAllKHR; #through;
       case .GroupNonUniformShuffle; #through;
       case .GroupNonUniformShuffleXor; #through;
       case .GroupNonUniformShuffleUp; #through;

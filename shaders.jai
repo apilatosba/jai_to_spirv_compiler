@@ -4949,6 +4949,26 @@ TestSubgroups :: (data: *TestSubgroupData) {
    SubgroupBarrier();
 } @compute @64
 
+TestSubgroupQuads :: (data: *TestSubgroupData) {
+   using spirvIntrinsics;
+   active := data.values[globalinvocationid.x] > 0;
+   data.f = SubgroupQuadBroadcast(data.f, 3) + SubgroupQuadSwapHorizontal(data.f) + SubgroupQuadSwapVertical(data.f) + SubgroupQuadSwapDiagonal(data.f);
+   data.v3 = SubgroupQuadBroadcast(data.v3, 0) + SubgroupQuadSwapHorizontal(data.v3);
+   data.i += SubgroupQuadSwapVertical(data.i);
+   data.mask = SubgroupQuadSwapDiagonal(data.mask);
+   if SubgroupQuadSwapHorizontal(active) && SubgroupQuadBroadcast(active, 1)  data.u += 1;
+   if SubgroupQuadAny(active) && !SubgroupQuadAll(active)  data.u += 2;
+} @compute @64
+
+// if one of the 4 pixels needs the texture all of them sample it, so the lod is right. the result is the average of the quad
+TestFragmentQuads :: (v: TestOut, p: TestPrim, data: *TestData) -> f32x4 {
+   using spirvIntrinsics;
+   color: f32x4;
+   if SubgroupQuadAny(v.uv.x > 0.5)  color = texture(images[0], samplers[0], v.uv);
+   color = (color + SubgroupQuadSwapHorizontal(color)) * 0.5;
+   return (color + SubgroupQuadSwapVertical(color)) * 0.5;
+} @fragment
+
 // a ballot compacts the visible ones (the usual way to cull in a mesh shader)
 TestMeshSubgroups :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    using spirvIntrinsics;

@@ -976,6 +976,15 @@ SUBGROUP_INTRINSICS :: SubgroupIntrinsic.[
    .{ "SubgroupShuffleXor",   .[.{ "(value: T, mask: u32) -> T", SUBGROUP_VALUES }],  .GroupNonUniformShuffle,         .GroupNonUniformShuffleXor,  .Nop, .Nop, .Nop, .Nop, NO_GROUP_OPERATION },
    .{ "SubgroupShuffleUp",    .[.{ "(value: T, delta: u32) -> T", SUBGROUP_VALUES }], .GroupNonUniformShuffleRelative, .GroupNonUniformShuffleUp,   .Nop, .Nop, .Nop, .Nop, NO_GROUP_OPERATION },
    .{ "SubgroupShuffleDown",  .[.{ "(value: T, delta: u32) -> T", SUBGROUP_VALUES }], .GroupNonUniformShuffleRelative, .GroupNonUniformShuffleDown, .Nop, .Nop, .Nop, .Nop, NO_GROUP_OPERATION },
+
+   // quad: 4 invocations of the subgroup whose ids are next to each other, in a fragment shader they are 2x2 pixels (0 1 is the upper row, 2 3 the lower one). index is 0 to 3.
+   // the swaps give the value of the neighbour in the quad. Any and All need the feature shaderQuadControl (VK_KHR_shader_quad_control)
+   .{ "SubgroupQuadBroadcast",      .[.{ "(value: T, index: u32) -> T", SUBGROUP_VALUES }], .GroupNonUniformQuad, .GroupNonUniformQuadBroadcast, .Nop, .Nop, .Nop, .Nop, NO_GROUP_OPERATION },
+   .{ "SubgroupQuadSwapHorizontal", .[.{ "(value: T) -> T", SUBGROUP_VALUES }],             .GroupNonUniformQuad, .GroupNonUniformQuadSwap,      .Nop, .Nop, .Nop, .Nop, NO_GROUP_OPERATION },
+   .{ "SubgroupQuadSwapVertical",   .[.{ "(value: T) -> T", SUBGROUP_VALUES }],             .GroupNonUniformQuad, .GroupNonUniformQuadSwap,      .Nop, .Nop, .Nop, .Nop, NO_GROUP_OPERATION },
+   .{ "SubgroupQuadSwapDiagonal",   .[.{ "(value: T) -> T", SUBGROUP_VALUES }],             .GroupNonUniformQuad, .GroupNonUniformQuadSwap,      .Nop, .Nop, .Nop, .Nop, NO_GROUP_OPERATION },
+   .{ "SubgroupQuadAny",            .[.{ "(value: bool) -> bool", .["bool"] }],             .QuadControlKHR,      .GroupNonUniformQuadAnyKHR,    .Nop, .Nop, .Nop, .Nop, NO_GROUP_OPERATION },
+   .{ "SubgroupQuadAll",            .[.{ "(value: bool) -> bool", .["bool"] }],             .QuadControlKHR,      .GroupNonUniformQuadAllKHR,    .Nop, .Nop, .Nop, .Nop, NO_GROUP_OPERATION },
 ];
 
 //
