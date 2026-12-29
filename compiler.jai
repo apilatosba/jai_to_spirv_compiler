@@ -718,6 +718,12 @@ GenerateMathIntrinsic :: (data: *CompilationData, intrinsic: *MathIntrinsic, cpc
 
       if (op == .BitFieldSExtract && resultInfo.kind == .Unsigned) op = .BitFieldUExtract;
 
+      if (op == .Dot && resultInfo.kind != .Float) {
+         op = ifx resultInfo.kind == .Unsigned then SpvOp.UDot else .SDot;
+         RequireCapability(data, .DotProduct);
+         RequireCapability(data, .DotProductInputAll);
+      }
+
       isFineOrCoarse := op == .DPdxFine || op == .DPdyFine || op == .FwidthFine || op == .DPdxCoarse || op == .DPdyCoarse || op == .FwidthCoarse;
       if (isFineOrCoarse) RequireCapability(data, .DerivativeControl);
 
@@ -4639,6 +4645,8 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       case .GroupNonUniformShuffleDown; #through;
       case .UntypedImageTexelPointerEXT; #through;
       case .OuterProduct; #through;
+      case .SDot; #through;
+      case .UDot; #through;
       case .BitFieldInsert; #through;
       case .BitFieldSExtract; #through;
       case .BitFieldUExtract; #through;

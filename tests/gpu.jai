@@ -72,6 +72,7 @@ InitializeGpu :: (deviceIndex: int) {
       shaderObject = 1,
    };
    vulkan13: VkPhysicalDeviceVulkan13Features = .{
+      shaderIntegerDotProduct = 1,
       sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
       pNext = *shaderObject,
       synchronization2 = 1,

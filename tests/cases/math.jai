@@ -1,4 +1,4 @@
-// the hyperbolic functions, ldexp and outerproduct
+// the hyperbolic functions, ldexp, outerproduct and dot of integers
 
 #scope_file
 
@@ -43,4 +43,21 @@ Math_OuterProduct :: (data: *TestData) {
    MOut(data, m3[0]); MOut(data, m3[1]); MOut(data, m3[2]);
    MOut(data, m4[0]); MOut(data, m4[1]); MOut(data, m4[2]); MOut(data, m4[3]);
    MOut(data, mul(m3, f32x3.{ 1, 0, 0 }));
+} @gputest
+
+// the last ones dont fit in 32 bits, they wrap around like the multiplications do
+Math_IntegerDot :: (data: *TestData) {
+   using spirvIntrinsics;
+   for data.i {
+      n := data.n[it];
+      u := data.u[it];
+      Out(data, dot(s32x2.{ it, n }, s32x2.{ 3, 5 }));
+      Out(data, dot(s32x3.{ it, n, 7 }, s32x3.{ n, -2, it }));
+      Out(data, dot(s32x4.{ it, n, 7, -it }, s32x4.{ n, -2, it, 11 }));
+      Out(data, dot(u32x2.{ u, 3 }, u32x2.{ 5, u }));
+      Out(data, dot(u32x3.{ u, 3, 9 }, u32x3.{ 5, u, 1 }));
+      Out(data, dot(u32x4.{ u, 3, 9, u }, u32x4.{ 5, u, 1, u }));
+      Out(data, dot(s32x3.{ data.big, it, data.small }, s32x3.{ it, 1, n }));
+      Out(data, dot(u32x3.{ data.ubig, u, data.ubig }, u32x3.{ u, 2, data.ubig }));
+   }
 } @gputest

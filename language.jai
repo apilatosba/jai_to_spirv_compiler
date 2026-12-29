@@ -925,7 +925,7 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "lerp",        .[.{ "(a: T, b: T, t: T) -> T", FLOATS }, .{ "(a: T, b: T, t: C) -> T", FLOAT_VECTORS }], .FMix, .Bad, .Bad, .Nop, true },
    .{ "step",        .[.{ "(edge: T, x: T) -> T", FLOATS }, .{ "(edge: C, x: T) -> T", FLOAT_VECTORS }], .Step, .Bad, .Bad, .Nop, true },
    .{ "smoothstep",  .[.{ "(edge0: T, edge1: T, x: T) -> T", FLOATS }, .{ "(edge0: C, edge1: C, x: T) -> T", FLOAT_VECTORS }], .SmoothStep, .Bad, .Bad, .Nop, true },
-   .{ "dot",         .[.{ "(a: T, b: T) -> C", FLOAT_VECTORS }], .Bad,       .Bad, .Bad, .Dot, false },
+   .{ "dot",         .[.{ "(a: T, b: T) -> C", FLOAT_VECTORS }, .{ "(a: T, b: T) -> C", INTEGER_VECTORS }], .Bad, .Bad, .Bad, .Dot, false }, // of integers it is OpSDot or OpUDot, the device needs shaderIntegerDotProduct
    .{ "cross",       .[.{ "(a: T, b: T) -> T", .["f32x3"] }],    .Cross,     .Bad, .Bad, .Nop, false },
    .{ "length",      .[.{ "(x: T) -> C", FLOAT_VECTORS }],       .Length,    .Bad, .Bad, .Nop, false },
    .{ "distance",    .[.{ "(a: T, b: T) -> C", FLOAT_VECTORS }], .Distance,  .Bad, .Bad, .Nop, false },

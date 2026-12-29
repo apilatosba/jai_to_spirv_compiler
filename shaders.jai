@@ -5041,6 +5041,8 @@ TestHlslIntrinsics :: (data: *TestIntrinsicData) {
    data.i = abs(data.i) + sign(data.i) + min(data.i, 3) + max(data.i, 4) + clamp(data.i, 0, 10);
    data.iv = abs(data.iv) + clamp(data.iv, 0, 5);
    data.uv = min(data.uv, data.uv) + clamp(data.uv, 1, 2);
+   data.i += dot(data.iv, data.iv);
+   data.u += dot(data.uv, data.uv);
    data.u = max(data.u, 3);
 
    data.m4 = mul(data.m4, inverse(data.m4));
