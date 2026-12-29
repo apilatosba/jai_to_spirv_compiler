@@ -93,7 +93,7 @@ ImageAtomics_f32 :: (data: *ImageTestData) {
 
       case 2;
          if (ImageAtomicLoad(images[IMAGE_R32_SFLOAT], coordinate) == x - 100.25)  AtomicAdd(*data.seen[localinvocationindex], (1).(u32));
-         Barrier();
+         WorkgroupBarrier();
          if (localinvocationindex != 0) return;
          for data.seen  Expect(data, it, 2);
    }

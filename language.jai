@@ -485,10 +485,10 @@ END, SWIZZLE_NAME, INTRINSIC_NOTE_NAME);
    // the invocation doesnt write its outputs, but it keeps running as a helper invocation so the derivatives of the others stay valid (like discard in hlsl)
    #insert #run sprint("% :: () { } @%", DISCARD_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
 
-   // waits for all the invocations of the workgroup, and makes the writes to workgroup memory before it visible to them
-   #insert #run sprint("% :: () { } @%", BARRIER_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
+   // waits for all the invocations of the workgroup, and makes the writes to memory (buffers, images and workgroup variables) before it visible to them
+   #insert #run sprint("% :: () { } @%", WORKGROUP_BARRIER_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
 
-   // waits for all the invocations of the subgroup, and makes the writes to memory before it visible to them
+   // waits for all the invocations of the subgroup, and makes the writes to memory (buffers, images and workgroup variables) before it visible to them
    #insert #run sprint("% :: () { } @%", SUBGROUP_BARRIER_FUNCTION_NAME, INTRINSIC_NOTE_NAME);
 
    // a 64 bit counter that goes up with time (SPV_KHR_shader_clock). the difference of two reads is a cost, not a time in seconds.
@@ -1332,7 +1332,7 @@ IMAGE_QUERY_SIZE_FUNCTION_NAME            :: "ImageQuerySize";
 COMPUTE_PIPELINE_PUSH_DATA_VARIABLE_NAME  :: "__compute_push_data__";
 TRACE_RAY_FUNCTION_NAME                   :: "TraceRay";
 TLAS_PARAMETER_NAME                       :: "tlas";   // see GenerateTlasFromAddress
-BARRIER_FUNCTION_NAME                     :: "Barrier";                  // OpControlBarrier, like barrier() in glsl
+WORKGROUP_BARRIER_FUNCTION_NAME           :: "WorkgroupBarrier";         // OpControlBarrier with workgroup scope, like AllMemoryBarrierWithGroupSync() in hlsl
 SUBGROUP_BARRIER_FUNCTION_NAME            :: "SubgroupBarrier";          // OpControlBarrier with subgroup scope, like subgroupBarrier() in glsl
 SUBGROUP_CLOCK_FUNCTION_NAME              :: "SubgroupClock";            // OpReadClockKHR with subgroup scope
 DEVICE_CLOCK_FUNCTION_NAME                :: "DeviceClock";              // OpReadClockKHR with device scope

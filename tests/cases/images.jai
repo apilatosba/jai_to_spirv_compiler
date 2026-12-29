@@ -20,7 +20,7 @@ Uint  :: (invocation: s32) -> u32x4 { x := cast(u32) invocation; return u32x4.{ 
 ExpectAll :: (data: *ImageTestData, right: bool) {
    using spirvIntrinsics;
    if (right)  data.seen[localinvocationindex] = 1;
-   Barrier();
+   WorkgroupBarrier();
    if (localinvocationindex != 0) return;
 
    count := 0;
@@ -208,3 +208,25 @@ Images_QueryLodInCompute :: (data: *ImageTestData) {
    lod := ImageQueryLod(images[0], samplers[0], .{ 0.5, 0.5 });
    data.count = cast(s32) lod.x;
 } @compileerror @"ImageQueryLod only exists in fragment shaders"
+
+// what an invocation wrote to an image and to a buffer before the barrier is what another one reads after it
+Images_WorkgroupBarrier :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   id    := cast(s32) localinvocationindex;
+   other := LAST - id;
+
+   if data.stage == {
+      case 1;
+         ImageWrite(images[IMAGE_R32G32B32A32_SINT], Texel(id, 0), Int(id));
+         data.seen[id] = cast(u32) id + 100;
+         WorkgroupBarrier();
+
+         right := all(ImageReads32(images[IMAGE_R32G32B32A32_SINT], Texel(other, 0)) == Int(other)) && data.seen[other] == cast(u32) other + 100;
+         WorkgroupBarrier();
+         data.seen[id] = 0;
+         if (right)  data.seen[id] = 1;
+
+      case 2;
+         ExpectAll(data, data.seen[id] == 1);
+   }
+} @imagetest

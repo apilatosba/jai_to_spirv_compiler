@@ -7561,7 +7561,6 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          RETURN(0, null);
       }
 
-      // OpControlBarrier Workgroup Workgroup AcquireRelease|WorkgroupMemory, like barrier() in glsl
       case DEBUG_PRINT_FUNCTION_NAME; {
          GenerateDebugPrint(data, cpc, general, function, currentFunction);
          RETURN(0, null);
@@ -7609,11 +7608,12 @@ GenerateProcedureCall :: (data: *CompilationData, node: *Code_Node, general: *Bu
          RETURN(0, null);
       }
 
-      case BARRIER_FUNCTION_NAME; {
+      // the same with the workgroup, like AllMemoryBarrierWithGroupSync() in hlsl. barrier() in glsl only orders WorkgroupMemory
+      case WORKGROUP_BARRIER_FUNCTION_NAME; {
          assert(data.shaderType == .Compute || data.shaderType == .Mesh || data.shaderType == .Task, "% only exists in compute, mesh and task shaders. loc: %", identifierName, GetLocationString(node));
 
          scopeSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx SpvScope.Workgroup, bitSize = 32 } });
-         semantics := SpvMemorySemanticsMask.AcquireReleaseMask | .WorkgroupMemoryMask;
+         semantics := SpvMemorySemanticsMask.AcquireReleaseMask | .UniformMemoryMask | .WorkgroupMemoryMask | .ImageMemoryMask;
          semanticsSSAId := GetSSAId(data, .{ type = .IntLiteral, intLiteral = .{ unsigned = true, value._u64 = xx semantics, bitSize = 32 } });
 
          WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ControlBarrier, scopeSSAId, scopeSSAId, semanticsSSAId);

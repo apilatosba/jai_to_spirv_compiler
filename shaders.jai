@@ -3597,7 +3597,7 @@ TestMacroWorkgroupPointer :: (data: *TestComputeData) {
    using spirvIntrinsics;
    counter: s32; @workgroup
    if localinvocationindex == 0  counter = 0;
-   Barrier();
+   WorkgroupBarrier();
    TestMacroIncrement(*counter, 1);
 } @compute @8_8
 
@@ -3608,7 +3608,7 @@ TestWorkgroupPointerPassed :: (data: *TestComputeData) {
    using spirvIntrinsics;
    counter: s32; @workgroup
    if localinvocationindex == 0  counter = 0;
-   Barrier();
+   WorkgroupBarrier();
    TestIncrement(*counter, 1);
 } @compute @8_8
 
@@ -4800,10 +4800,10 @@ TestComputeWorkgroup :: (data: *TestComputeData) {
 
    cache[localinvocationindex] = data.values[globalinvocationid.x];
    if localinvocationindex == 0  counter = 0;
-   Barrier();
+   WorkgroupBarrier();
 
    AtomicAdd(*counter, 1);
-   Barrier();
+   WorkgroupBarrier();
 
    if localinvocationindex == 0 {
       total: f32 = 0;
@@ -4850,13 +4850,13 @@ TestComputeFloatAtomics :: (data: *TestFloatAtomicsData) {
    partial: f32; @workgroup
 
    if localinvocationindex == 0  partial = 0;
-   Barrier();
+   WorkgroupBarrier();
 
    value := cast(f32) localinvocationindex * 0.5;
    AtomicAdd(*partial, value);
    AtomicMin(*data.low, value);
    AtomicMax(*data.high, value);
-   Barrier();
+   WorkgroupBarrier();
 
    if localinvocationindex == 0 {
       old := AtomicAdd(*data.sum, partial);
@@ -4882,7 +4882,7 @@ TestComputeAtomicLoadStore :: (data: *TestAtomicHashTableData) {
    using spirvIntrinsics;
    inserted: u32; @workgroup
    if localinvocationindex == 0  AtomicStore(*inserted, 0);
-   Barrier();
+   WorkgroupBarrier();
 
    key := globalinvocationid.x / 4 + 1;
    slot := key % 1024;
@@ -4897,7 +4897,7 @@ TestComputeAtomicLoadStore :: (data: *TestAtomicHashTableData) {
       slot = (slot + 1) % 1024;
    }
    AtomicAdd(*data.counts[slot], 1, semantics = .Relaxed);
-   Barrier();
+   WorkgroupBarrier();
 
    if localinvocationindex == 0 {
       AtomicStore(*data.average, cast(f32) AtomicLoad(*inserted) / 64, MemorySemantics.Release);
@@ -4914,7 +4914,7 @@ testGlobalCache: [64] f32; @workgroup
 TestComputeGlobalWorkgroup :: (data: *TestComputeData) {
    using spirvIntrinsics;
    testGlobalCache[localinvocationindex] = data.values[globalinvocationid.x];
-   Barrier();
+   WorkgroupBarrier();
    if localinvocationindex == 0  data.values[0] = testGlobalCache[63];
 } @compute @64
 
@@ -4984,7 +4984,7 @@ TestMeshWorkgroup :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    using spirvIntrinsics;
    shared: [32] s32; @workgroup
    shared[localinvocationindex] = data.ints[globalinvocationid.x];
-   Barrier();
+   WorkgroupBarrier();
    data.i = shared[(localinvocationindex + 1) % 32];
 } @mesh @32_1_1 @1_1 @triangles
 
@@ -5607,7 +5607,7 @@ TestTaskLocalPayload :: (data: *TestTaskData) {
    payload.visible = data.count > 0;
    payload.color = .{ 1, 2, 3, 4 };
    payload.values = data.values;
-   Barrier();
+   WorkgroupBarrier();
    EmitMeshTasks(payload.count, 1, 1, *payload);
 } @task @4
 
@@ -5628,7 +5628,7 @@ TestTaskAtomicOnPayload :: (data: *TestTaskData) {
    payload: TestTaskPayload; @taskpayload
    slot := AtomicAdd(*payload.count, 1);
    payload.ids[slot] = localinvocationindex.(u32);
-   Barrier();
+   WorkgroupBarrier();
    EmitMeshTasks(payload.count, 1, 1, *payload);
 } @task @4
 
