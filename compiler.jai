@@ -6741,6 +6741,7 @@ GenerateIdent :: (data: *CompilationData, node: *Code_Node, general: *BuilderTyp
    }
 
    variableIdentifier := GetVariableIdentifier(data, ci);
+   AssertNotHeap(variableIdentifier, ci);
    variableSSAId := GetSSAId(data, variableIdentifier);
    variableName := GetVariableName(variableIdentifier);
    variableStorageClass := GetVariableStorageClass(data, variableIdentifier);
@@ -12888,6 +12889,12 @@ GetVariableIdentifier :: (data: *CompilationData, ci: *Code_Ident) -> Identifier
    return .{ type = .Variable, variable.declaration = ResolveArrayParameter(data, ci.resolved_declaration) };
 }
 
+// images and samplers without an index: a loop over them, their count, a copy... images[i] and samplers[i] are handled in GenerateBinaryOperator, they dont call this.
+AssertNotHeap :: (variable: Identifier, ci: *Code_Ident) {
+   isHeap := IdentifierCompare(variable, imageHeapVariableIdentifier) || IdentifierCompare(variable, samplerHeapVariableIdentifier);
+   assert(!isHeap, "% can only be indexed: %[i]. it is a descriptor heap, it has no count and it cant be looped over or stored in a variable. loc: %", ci.name, ci.name, GetLocationString(ci));
+}
+
 // a jai array view is { count, data } and data is a buffer pointer, so a view can only point to an array in buffer memory (see GenerateArrayViewOfFixedArray).
 // the mesh outputs (the first two parameters of the entry point, they are Output variables), workgroup arrays and local arrays cant be viewed.
 // a pointer to them cant be a parameter of a function in spirv either (only to Function, Private, Workgroup... memory, and only a variable itself).
@@ -13710,6 +13717,7 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
                      currentBaseSpirvType.* = baseType;
                   } else {
                      baseIdentifier := GetVariableIdentifier(data, ciBase);
+                     AssertNotHeap(baseIdentifier, ciBase);
                      currentBaseSSAId.* = GetSSAId(data, baseIdentifier);
 
                      baseSpirvType := New(TypeInfoPointer);

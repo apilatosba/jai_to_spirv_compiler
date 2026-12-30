@@ -233,6 +233,16 @@ Images_SamplerInVariable :: (data: *ImageTestData) {
    data.got[0] = cast(s64) ImageSampleLod(images[IMAGE_DEPTH], s, f32x2.{ 0.5, 0.5 }, 0).x;
 } @compileerror @"samplers can only be used as the sampler argument of an image function"
 
+// the heaps have no count
+Images_LoopOverHeap :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   for sampler, i: samplers  if (i == 1) break;
+} @compileerror @"samplers can only be indexed"
+
+Images_HeapCount :: (data: *ImageTestData) {
+   data.got[0] = spirvIntrinsics.images.count;
+} @compileerror @"images can only be indexed"
+
 Images_DrefGatherCube :: (data: *ImageTestData) {
    using spirvIntrinsics;
    if (data.stage != 2) return;
