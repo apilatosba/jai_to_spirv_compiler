@@ -5566,6 +5566,48 @@ TestImageSampleLodInt :: (data: *TestImageKindsData) {
    data.u += ImageSampleLodCubeArrayu32(images[data.images[11]], samplers[s], uvw, 1, data.f) + ImageSampleLodCubeArrayu32(data.images[11], s, uvw, 1, 0);
 } @compute @8_8
 
+// the integers and the f64 of the inputs of a fragment shader are Flat, the f32 ones are interpolated. see WriteFlatDecorations
+TestFlatInner :: struct { weight: f32; index: u32; }
+TestFlatVertex :: struct {
+   uv:      f32x2;
+   id:      u32;
+   cell:    s32x3;
+   d:       f64;
+   normal:  f32x3;
+   indices: [2] u32;
+   inner:   TestFlatInner;
+   inners:  [2] TestFlatInner;
+   basis:   mat3;
+}
+TestFlatPrimitive :: struct { color: f32x4; material: u32; inner: TestFlatInner; }
+
+TestFlatInputs :: (v: TestFlatVertex, p: TestFlatPrimitive, data: *TestImageKindsData) -> f32x4 {
+   copy := v; // the struct of a local variable can be the one of the input
+   copy.id += p.material + p.inner.index;
+   data.u.x = copy.id + v.indices[1] + v.inner.index + v.inners[data.i.x].index;
+   data.i.x = v.cell.z;
+   data.f = v.d.(f32) + v.inner.weight + v.basis[1].y;
+   return p.color * v.uv.x + v.normal.x;
+} @fragment
+
+// none of the inputs are used, and both are the same struct (a member cant be decorated twice)
+TestFlatUnusedInputs :: (v: TestFlatPrimitive, p: TestFlatPrimitive, data: *TestImageKindsData) -> f32x4 {
+   return .{ 1, 1, 1, 1 };
+} @fragment
+
+// f64 and 16 bit members need capabilities, also if the shader never uses the input or the output
+TestWideVertex :: struct { uv: f32x2; d: f64; }
+TestWidePrimitive :: struct { inner: TestWideInner; }
+TestWideInner :: struct { small: s16x2; }
+
+TestUnusedWideInputs :: (v: TestWideVertex, p: TestWidePrimitive, data: *TestImageKindsData) -> f32x4 {
+   return .{ 1, 1, 1, 1 };
+} @fragment
+
+TestUnusedWideOutputs :: (v: [] TestWideVertex, p: [] TestWidePrimitive, data: *TestImageKindsData) {
+   spirvIntrinsics.SetMeshOutputs(0, 0);
+} @mesh @1 @3_1 @triangles
+
 TestStorageImage1D :: (data: *TestImageKindsData) {
    using spirvIntrinsics;
    floats, integers, unsigned := data.images[0], data.images[1], data.images[2];

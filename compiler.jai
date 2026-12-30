@@ -2331,6 +2331,16 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
          for data.rayPayloadVariableIdentifiers  CollectNumericUses(it.variable.declaration.type, *uses, *visited);
          if (data.incomingRayPayloadVariableIdentifier.type != .Invalid) CollectNumericUses(data.incomingRayPayloadVariableIdentifier.variable.declaration.type, *uses, *visited);
 
+         // the same for the outputs of a mesh shader and the inputs of a fragment shader. as pointers, because the storage class matters too (see below)
+         if type == .Mesh {
+            CollectNumericUses(GetPointerType(GetVariableTypeIdentifier(*data, data.meshVertexOutVariableIdentifier)._type, .Output), *uses, *visited);
+            CollectNumericUses(GetPointerType(GetVariableTypeIdentifier(*data, data.meshPrimitiveOutVariableIdentifier)._type, .Output), *uses, *visited);
+         }
+         if type == .Fragment {
+            CollectNumericUses(GetPointerType(GetVariableTypeIdentifier(*data, data.fragmentVertexInVariableIdentifier)._type, .Input), *uses, *visited);
+            CollectNumericUses(GetPointerType(GetVariableTypeIdentifier(*data, data.fragmentPrimitiveInVariableIdentifier)._type, .Input), *uses, *visited);
+         }
+
          // Int8 and Int16 dont allow 8 and 16 bit types in buffer, push constant or input/output memory. those need their own capabilities.
          // the pointers are taken from the walk above and not from identifierToSSAId because the pointer types of struct members are not in there yet.
          // pointers inside the pointee are not followed since what they point to is in their own storage class. they are in uses.pointers too.
@@ -2684,6 +2694,10 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
             GetSSAId(*data, data.fragmentPrimitiveInVariableIdentifier),
             SpvDecoration.PerPrimitiveEXT
          );
+
+         visited: [..] *Type_Info;
+         WriteFlatDecorations(*data, *b, GetInterfaceType(data.fragmentVertexInVariableIdentifier.variable.declaration.type), *visited);
+         WriteFlatDecorations(*data, *b, GetInterfaceType(data.fragmentPrimitiveInVariableIdentifier.variable.declaration.type), *visited);
       }
 
       case .Rgen; {
@@ -12427,6 +12441,28 @@ GetInterfaceType :: (type: *Type_Info) -> *Type_Info {
    assert(!DoesTypeContainUnion(type), "% has a union in it, an input or output of a stage cant have one: its members would need different locations and interpolation", TypeName(type));
    assert(IsBoolOrBoolVector(type) || !DoesTypeContainBool(type), "% has a bool in it, an input or output of a stage cant have one in spirv. use a u32", TypeName(type));
    return GetFunctionStorageClassType(type);
+}
+
+// integers and f64 cant be interpolated, vulkan requires Flat on them in the inputs of a fragment shader. the per primitive ones too, even though they are never interpolated.
+// the other members of the struct are interpolated, so the members are decorated and not the variable. type is the interface type of the input (see GetInterfaceType).
+// spirv-val only checks inputs that are not structs, it doesnt say anything if this is wrong.
+// visited: a struct can be in both inputs, or in one more than once. it must be decorated once
+WriteFlatDecorations :: (data: *CompilationData, b: *BuilderType, type: *Type_Info, visited: *[..] *Type_Info) {
+   for visited.*  if (CompareType(it, type)) return;
+   array_add(visited, type);
+
+   structSSAId := GetSSAId(data, .{ type = ._Type, _type = type });
+   for GetSpirvStructMembers(cast(*Type_Info_Struct) GetDecoratedType(type)) {
+      memberType := UnwindVariantsAllTheWay(ConvertJaiTypeIfNecessary(it.type, it.notes));
+      while (memberType.type == .ARRAY)  memberType = UnwindVariantsAllTheWay((cast(*Type_Info_Array) memberType).element_type);
+
+      info, isNumeric := GetNumericInfo(UnwindEnum(memberType));
+      if isNumeric {
+         if (info.kind != .Float || info.bitSize == 64)  WriteSingleInstruction(b, .MemberDecorate, structSSAId, it_index, SpvDecoration.Flat);
+      } else if memberType.type == .STRUCT {
+         WriteFlatDecorations(data, b, GetFunctionStorageClassType(memberType), visited);
+      }
+   }
 }
 
 // the block of a static if (#if) that the compiler took. null if no block is taken.
