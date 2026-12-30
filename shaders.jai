@@ -5409,6 +5409,63 @@ TestImage1D :: (v: TestOut, p: TestPrim, data: *TestImageKindsData) -> f32x4 {
    return color;
 } @fragment
 
+// the texel offsets: Offset before the kind, the last argument is the offset. it must be a constant
+TestTextureOffsets :: (v: TestOut, p: TestPrim, data: *TestTextureData) -> f32x4 {
+   using spirvIntrinsics;
+   LEFT :: s32x2.{ -1, 0 };
+   image, depth, s := cast(u32) data.image, cast(u32) data.depth, cast(u32) data.sampler;
+
+   c := ImageSampleOffset(images[image], samplers[s], v.uv, .{ 1, 0 }) + ImageSampleOffset(image, s, v.uv, .{ 1, 0 });
+   c += ImageSampleLodOffset(images[image], samplers[s], v.uv, data.f, LEFT) + ImageSampleLodOffset(image, s, v.uv, 0, LEFT);
+   c += ImageSampleBiasOffset(images[image], samplers[s], v.uv, 0.5, .{ -8, 7 }) + ImageSampleBiasOffset(image, s, v.uv, 0.5, offset = .{ -8, 7 });
+   c += ImageSampleGradOffset(images[image], samplers[s], v.uv, ddx(v.uv), ddy(v.uv), .{}) + ImageSampleGradOffset(image, s, v.uv, ddx(v.uv), ddy(v.uv), .{ y = 2 });
+   c += ImageGatherOffset(images[image], samplers[s], v.uv, 1, .{ 2, 3 }) + ImageGatherOffset(image, s, v.uv, 2, .{ 2, 3 });
+   c += ImageDrefGatherOffset(images[depth], samplers[s], v.uv, 0.5, .{ 2, 3 }) + ImageDrefGatherOffset(depth, s, v.uv, 0.5, .{ 2, 3 });
+   c.x += ImageSampleDrefOffset(images[depth], samplers[s], v.uv, 0.5, .{ 1, 1 }) + ImageSampleDrefOffset(depth, s, v.uv, 0.5, .{ 1, 1 });
+   c.y += ImageSampleDrefLodOffset(images[depth], samplers[s], v.uv, 0.5, 0, .{ 1, 1 }) + ImageSampleDrefLodOffset(depth, s, v.uv, 0.5, 0, .{ 1, 1 });
+
+   // a branch in an operand before the offset
+   c += ImageSampleLodOffset(images[image], samplers[s], v.uv, cast(f32) (data.f > 0 && data.count > 0), .{ 1, 0 });
+   return c;
+} @fragment
+
+TestTextureOffsetKinds :: (v: TestOut, p: TestPrim, data: *TestImageKindsData) -> f32x4 {
+   using spirvIntrinsics;
+   s := data.sampler;
+   u := v.uv.x;
+   uvw := f32x3.{ v.uv.x, v.uv.y, data.f };
+
+   image := data.images[0];
+   c := ImageSampleOffset1D(images[image], samplers[s], u, -1) + ImageSampleOffset1D(image, s, u, 1);
+   c += ImageSampleLodOffset1D(images[image], samplers[s], u, 0, 2) + ImageSampleLodOffset1D(image, s, u, 0, 2);
+   c += ImageSampleBiasOffset1D(images[image], samplers[s], u, 0.5, 3) + ImageSampleBiasOffset1D(image, s, u, 0.5, 3);
+   c += ImageSampleGradOffset1D(images[image], samplers[s], u, ddx(u), ddy(u), 4) + ImageSampleGradOffset1D(image, s, u, ddx(u), ddy(u), 4);
+
+   image = data.images[1];
+   c += ImageSampleOffset3D(images[image], samplers[s], uvw, .{ 1, 2, 3 }) + ImageSampleOffset3D(image, s, uvw, .{ 1, 2, 3 });
+   c += ImageSampleLodOffset3D(images[image], samplers[s], uvw, 0, .{ 1, 2, 3 }) + ImageSampleLodOffset3D(image, s, uvw, 0, .{ 1, 2, 3 });
+   c += ImageSampleBiasOffset3D(images[image], samplers[s], uvw, 0.5, .{ 1, 2, 3 }) + ImageSampleBiasOffset3D(image, s, uvw, 0.5, .{ 1, 2, 3 });
+   c += ImageSampleGradOffset3D(images[image], samplers[s], uvw, ddx(uvw), ddy(uvw), .{ 1, 2, 3 }) + ImageSampleGradOffset3D(image, s, uvw, ddx(uvw), ddy(uvw), .{ 1, 2, 3 });
+
+   image = data.images[2];
+   c += ImageSampleOffsetArray(images[image], samplers[s], v.uv, 1, .{ 1, 2 }) + ImageSampleOffsetArray(image, s, v.uv, 1, .{ 1, 2 });
+   c += ImageSampleLodOffsetArray(images[image], samplers[s], v.uv, 1, 0, .{ 1, 2 }) + ImageSampleLodOffsetArray(image, s, v.uv, 1, 0, .{ 1, 2 });
+   c += ImageSampleBiasOffsetArray(images[image], samplers[s], v.uv, 1, 0.5, .{ 1, 2 }) + ImageSampleBiasOffsetArray(image, s, v.uv, 1, 0.5, .{ 1, 2 });
+   c += ImageSampleGradOffsetArray(images[image], samplers[s], v.uv, 1, ddx(v.uv), ddy(v.uv), .{ 1, 2 }) + ImageSampleGradOffsetArray(image, s, v.uv, 1, ddx(v.uv), ddy(v.uv), .{ 1, 2 });
+   c += ImageGatherOffsetArray(images[image], samplers[s], v.uv, 1, 2, .{ 1, 2 }) + ImageGatherOffsetArray(image, s, v.uv, 1, 2, .{ 1, 2 });
+
+   depth := data.images[3];
+   c += ImageDrefGatherOffsetArray(images[depth], samplers[s], v.uv, 1, 0.5, .{ 1, 2 }) + ImageDrefGatherOffsetArray(depth, s, v.uv, 1, 0.5, .{ 1, 2 });
+   c.x += ImageSampleDrefOffsetArray(images[depth], samplers[s], v.uv, 1, 0.5, .{ 1, 2 }) + ImageSampleDrefOffsetArray(depth, s, v.uv, 1, 0.5, .{ 1, 2 });
+   c.y += ImageSampleDrefLodOffsetArray(images[depth], samplers[s], v.uv, 1, 0.5, 0, .{ 1, 2 }) + ImageSampleDrefLodOffsetArray(depth, s, v.uv, 1, 0.5, 0, .{ 1, 2 });
+
+   data.i  = ImageSampleOffsets32(images[data.images[4]], samplers[s], v.uv, .{ 1, 2 })             + ImageSampleOffsets32(data.images[4], s, v.uv, .{ 1, 2 });
+   data.i += ImageSampleOffset1Ds32(images[data.images[5]], samplers[s], u, 1)                      + ImageSampleOffset1Ds32(data.images[5], s, u, 1);
+   data.i += ImageSampleOffset3Ds32(images[data.images[6]], samplers[s], uvw, .{ 1, 2, 3 })         + ImageSampleOffset3Ds32(data.images[6], s, uvw, .{ 1, 2, 3 });
+   data.i += ImageSampleOffsetArrays32(images[data.images[7]], samplers[s], v.uv, 1, .{ 1, 2 })     + ImageSampleOffsetArrays32(data.images[7], s, v.uv, 1, .{ 1, 2 });
+   return c;
+} @fragment
+
 TestImageCubeArray :: (v: TestOut, p: TestPrim, data: *TestImageKindsData) -> f32x4 {
    using spirvIntrinsics;
    image, depth := data.images[0], data.images[1];

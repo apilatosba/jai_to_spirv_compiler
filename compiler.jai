@@ -854,16 +854,22 @@ GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunc
    imageSSAId := GenerateInstructions(data, arguments[0], general, function, currentFunction, .{ accessChainBaseArrayElementTypeIfImageHeap = imageType });
 
    if (usesSampler) {
-      samplerSSAId := GenerateInstructions(data, arguments[1], general, function, currentFunction);
+      samplerSSAId := GenerateInstructions(data, arguments[1], general, function, currentFunction, .{ isSamplerArgument = true });
 
       // the operands are generated before the sampled image. spirv requires OpSampledImage to be in the block its result is used in, and an operand can branch (a && b for example)
       operands: [6] SSAId; // the coordinate (and the layer) and the operands after it
+      hasOffset: bool;
       for 2..arguments.count - 1 {
          identifier: Identifier;
          operands[it - 2] = GenerateInstructions(data, arguments[it], general, function, currentFunction, .{ spirvShouldHaveBeenType = header.arguments[it].type }, identifierOut = *identifier);
 
          if (operation == .Gather && header.arguments[it].name == "component") {
             assert(identifier.type == .IntLiteral, "the component of % must be a constant. loc: %", name, GetLocationString(arguments[it]));
+         }
+
+         if (header.arguments[it].name == "offset") {
+            assert(identifier.type == .IntLiteral || identifier.type == .CompositeLiteral, "the offset of % must be a constant. loc: %", name, GetLocationString(arguments[it]));
+            hasOffset = true;
          }
       }
 
@@ -876,37 +882,33 @@ GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunc
       sampledImageSSAId := GetNextSSAId(data);
       WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .SampledImage, GetSSAId(data, .{ type = ._Type, _type = sampledImageType }), sampledImageSSAId, imageSSAId, samplerSSAId);
 
+      opcode: SpvOp;
+      operandMask: SpvImageOperandsMask;
       if operation == {
-         case .Sample;
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageSampleImplicitLod, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId);
-
-         case .SampleLod;
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageSampleExplicitLod, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId, SpvImageOperandsMask.LodMask, operands[a]);
-
-         case .SampleBias;
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageSampleImplicitLod, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId, SpvImageOperandsMask.BiasMask, operands[a]);
-
-         case .SampleGrad;
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageSampleExplicitLod, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId, SpvImageOperandsMask.GradMask, operands[a], operands[a + 1]);
-
-         case .Gather;
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageGather, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId, operands[a]);
-
-         case .Compare;
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageSampleDrefImplicitLod, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId, operands[a]);
-
-         case .CompareLod;
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageSampleDrefExplicitLod, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId, operands[a], SpvImageOperandsMask.LodMask, operands[a + 1]);
-
-         case .CompareGather;
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageDrefGather, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId, operands[a]);
-
-         case .QueryLod;
-            data.usesImageQuery = true;
-            WriteSingleInstructionIfReachable(function, *data.isBlockReachable, .ImageQueryLod, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId);
-
+         case .Sample;        opcode = .ImageSampleImplicitLod;
+         case .SampleLod;     opcode = .ImageSampleExplicitLod;       operandMask = .LodMask;
+         case .SampleBias;    opcode = .ImageSampleImplicitLod;       operandMask = .BiasMask;
+         case .SampleGrad;    opcode = .ImageSampleExplicitLod;       operandMask = .GradMask;
+         case .Gather;        opcode = .ImageGather;
+         case .Compare;       opcode = .ImageSampleDrefImplicitLod;
+         case .CompareLod;    opcode = .ImageSampleDrefExplicitLod;   operandMask = .LodMask;
+         case .CompareGather; opcode = .ImageDrefGather;
+         case .QueryLod;      opcode = .ImageQueryLod;                data.usesImageQuery = true;
          case; assert(false, "unreachable");
       }
+      if (hasOffset)  operandMask |= .ConstOffsetMask;
+
+      // the arguments are in the order of spirv: the component or the reference, and then the image operands (lod, bias or grad, and the offset). the mask is before the image operands
+      instruction: [..] Any;
+      instruction.allocator = temp;
+      array_add(*instruction, resultTypeSSAId, resultSSAId, sampledImageSSAId, coordinateSSAId);
+      if (operation == .Gather || isDepth) {
+         array_add(*instruction, operands[a]);
+         a += 1;
+      }
+      if (operandMask)  array_add(*instruction, operandMask);
+      for a..arguments.count - 3  array_add(*instruction, operands[it]);
+      WriteSingleInstructionIfReachable(function, *data.isBlockReachable, opcode, ..instruction);
 
       return resultSSAId;
    }
@@ -6076,6 +6078,7 @@ GenerateInstructionsData :: struct {
    spirvShouldHaveBeenType:                     *Type_Info;
    isLValue:                                    bool     = false; // maybe i should have two functions GenerateAddress and GenerateExpression instead of single GenerateInstructions function and a lvalue boolean like this. idk man. - apila, 15/04/26
    accessChainBaseArrayElementTypeIfImageHeap:  *TypeInfoImage;
+   isSamplerArgument:                           bool     = false; // the sampler argument of an image function, the only place where samplers[i] can be used
    isPointerArgument:                           bool     = false; // the argument of a pointer parameter of a macro or a procedure, it can point to a local variable (see PointerValue and BindPointerArguments)
 }
 
@@ -7079,6 +7082,7 @@ GenerateBinaryOperator :: (data: *CompilationData, node: *Code_Node, general: *B
                assert(additionalData.accessChainBaseArrayElementTypeIfImageHeap != null, "% can only be used as the image argument of an image function (the type of the image is decided by how it is used, so it cant be stored in a variable). loc: %", IMAGE_HEAP_VARIABLE_NAME, GetLocationString(node));
                DESCRIPTOR_HEAP_BODY(additionalData.accessChainBaseArrayElementTypeIfImageHeap, variable);
             } else if (IdentifierCompare(variable, samplerHeapVariableIdentifier)) {
+               assert(additionalData.isSamplerArgument, "% can only be used as the sampler argument of an image function (spirv doesnt allow storing a sampler in a variable, store its index instead). loc: %", SAMPLER_HEAP_VARIABLE_NAME, GetLocationString(node));
                DESCRIPTOR_HEAP_BODY(type_info(__Sampler__), variable);
             }
          }

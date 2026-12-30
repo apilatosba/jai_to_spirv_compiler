@@ -90,6 +90,39 @@ ImageKinds_Array :: (data: *ImageTestData) {
    }
 } @imagetest
 
+// the texel offsets. the offsets are different in each direction, and the wrong sign or order reads another invocation's texel (or one that is still 0).
+// OFFSET is where the texel of the invocation is, seen from the texel that is sampled
+ImageKinds_Offsets :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   id := cast(s32) localinvocationindex;
+   OFFSET :: s32x3.{ -8, 7, 1 };
+
+   if data.stage == {
+      case 0;
+         texel := Volume(id);
+         ImageWrite(images[IMAGE_1D_FLOAT], id + 30, Value(id));
+         ImageWrite(images[IMAGE_3D_FLOAT], texel, Value(id));
+         ImageWriteArray(images[IMAGE_ARRAY_FLOAT], texel.xy, texel.z, Value(id));
+
+      case 2;
+         texel := Volume(id);
+         right := all(ImageSampleLodOffset1D(images[IMAGE_1D_SAMPLED], samplers[SAMPLER_NEAREST], (cast(f32) (id + 30 + 5) + 0.5) / 100, 0, -5) == Value(id));
+         right &&= all(ImageSampleLodOffset1D(IMAGE_1D_SAMPLED, SAMPLER_NEAREST, (cast(f32) (id + 30 - 7) + 0.5) / 100, 0, 7) == Value(id));
+
+         uvw := (vectorcast(f32x3, texel - OFFSET) + 0.5) / f32x3.{ 32, 16, 8 };
+         right &&= all(ImageSampleLodOffset3D(images[IMAGE_3D_SAMPLED], samplers[SAMPLER_NEAREST], uvw, 0, OFFSET) == Value(id));
+         right &&= all(ImageSampleLodOffset3D(IMAGE_3D_SAMPLED, SAMPLER_NEAREST, uvw, 0, .{ -8, 7, 1 }) == Value(id));
+         right &&= all(ImageSampleGradOffset3D(images[IMAGE_3D_SAMPLED], samplers[SAMPLER_NEAREST], uvw, .{}, .{}, OFFSET) == Value(id));
+
+         // the layer doesnt move
+         uv := (vectorcast(f32x2, texel.xy - s32x2.{ -8, 7 }) + 0.5) / f32x2.{ 32, 16 };
+         right &&= all(ImageSampleLodOffsetArray(images[IMAGE_ARRAY_SAMPLED], samplers[SAMPLER_NEAREST], uv, xx texel.z, 0, .{ -8, 7 }) == Value(id));
+         right &&= all(ImageSampleGradOffsetArray(IMAGE_ARRAY_SAMPLED, SAMPLER_NEAREST, uv, xx texel.z, .{}, .{}, .{ -8, 7 }) == Value(id));
+         right &&= ImageGatherOffsetArray(images[IMAGE_ARRAY_SAMPLED], samplers[SAMPLER_NEAREST], uv + 0.5 / f32x2.{ 32, 16 }, xx texel.z, 0, .{ -8, 7 }).w == Value(id).x;
+         ExpectAll(data, right);
+   }
+} @imagetest
+
 // all the invocations add to one texel. its neighbor in z (or the next layer) has to keep its value.
 // what one invocation exchanges in is seen by the integer read of the same image
 ImageKinds_Atomics :: (data: *ImageTestData) {

@@ -190,6 +190,49 @@ Images_DrefGatherArray :: (data: *ImageTestData) {
    ExpectAll(data, right);
 } @imagetest
 
+// the functions with an offset give what the ones without it give at the texel that is offset away
+Images_DrefOffsets :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   if (data.stage != 2) return;
+   OFFSET :: s32x2.{ -2, 5 };
+
+   texel := GatherTexel(xx localinvocationindex);
+   moved := texel + OFFSET;
+   uv    := (vectorcast(f32x2, texel) + 0.5) / IMAGE_SIZE;
+   right := true;
+   for i: 0..15 {
+      reference := Reference(xx i);
+      if (any(ImageDrefGatherOffset(images[IMAGE_DEPTH], samplers[SAMPLER_DEPTH_LESS], GatherUv(texel), reference, OFFSET) != ExpectedGather(moved, 0, reference)))  right = false;
+      if (any(ImageDrefGatherOffset(IMAGE_DEPTH, SAMPLER_DEPTH_LESS, GatherUv(texel), reference, .{ -2, 5 }) != ExpectedGather(moved, 0, reference)))  right = false;
+      if (ImageSampleDrefLodOffset(images[IMAGE_DEPTH], samplers[SAMPLER_DEPTH_LESS], uv, reference, 0, OFFSET) != ExpectedGather(moved, 0, reference).w)  right = false;
+
+      for layer: 0..5 {
+         if (any(ImageDrefGatherOffsetArray(images[IMAGE_DEPTH_ARRAY], samplers[SAMPLER_DEPTH_LESS], GatherUv(texel), xx layer, reference, OFFSET) != ExpectedGather(moved, xx layer, reference)))  right = false;
+         if (ImageSampleDrefLodOffsetArray(IMAGE_DEPTH_ARRAY, SAMPLER_DEPTH_LESS, uv, xx layer, reference, 0, .{ -2, 5 }) != ExpectedGather(moved, xx layer, reference).w)  right = false;
+      }
+   }
+
+   // the depths themselves
+   depths := ImageGatherOffset(images[IMAGE_DEPTH], samplers[SAMPLER_NEAREST], GatherUv(texel), 0, OFFSET);
+   right &&= all(depths == f32x4.{ TestDepth(moved.x, moved.y + 1, 0), TestDepth(moved.x + 1, moved.y + 1, 0), TestDepth(moved.x + 1, moved.y, 0), TestDepth(moved.x, moved.y, 0) });
+   right &&= ImageSampleLodOffset(IMAGE_DEPTH, SAMPLER_NEAREST, uv, 0, .{ -2, 5 }).x == TestDepth(moved.x, moved.y, 0);
+   ExpectAll(data, right);
+} @imagetest
+
+// the offset has to be a constant
+Images_VariableOffset :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   offset := s32x2.{ data.stage, 0 };
+   data.got[0] = cast(s64) ImageSampleLodOffset(images[IMAGE_DEPTH], samplers[SAMPLER_NEAREST], f32x2.{ 0.5, 0.5 }, 0, offset).x;
+} @compileerror @"the offset of ImageSampleLodOffset must be a constant"
+
+// a sampler cant be stored in a variable, its index can
+Images_SamplerInVariable :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   s := samplers[SAMPLER_NEAREST];
+   data.got[0] = cast(s64) ImageSampleLod(images[IMAGE_DEPTH], s, f32x2.{ 0.5, 0.5 }, 0).x;
+} @compileerror @"samplers can only be used as the sampler argument of an image function"
+
 Images_DrefGatherCube :: (data: *ImageTestData) {
    using spirvIntrinsics;
    if (data.stage != 2) return;
