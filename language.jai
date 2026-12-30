@@ -632,14 +632,20 @@ ImageOperation :: enum u8 {
 RESOURCE_FUNCTIONS :: ResourceFunction.[
    // the names are the ones of spirv (without the Op), but spirv has one instruction for the kinds of images and for Lod, Bias and Grad.
    // each sampling function corresponds to sampling of one single OpTypeImage. the component of gather must be a constant.
+   // the s32 and u32 functions are for _SINT and _UINT images. the type has to match the format of the image, otherwise the texel is undefined. the compiler cant check it.
    // ImageDrefGather compares the 4 texels that ImageGather would give with the reference, each result is 0 or 1.
    // ImageQueryLod: x is the mip level ImageSample would use (between two levels if the sampler blends them), y is the lod before it is clamped to the levels that exist.
    .{ IMAGE_SAMPLE_FUNCTION_NAME,          .[.Image, .Sampler], "uv: f32x2",                           "f32x4", ._2D, .Sample },
    .{ IMAGE_SAMPLE_LOD_FUNCTION_NAME,      .[.Image, .Sampler], "uv: f32x2, lod: f32",                 "f32x4", ._2D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_INT_FUNCTION_NAME,  .[.Image, .Sampler], "uv: f32x2, lod: f32",                 "s32x4", ._2D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_UINT_FUNCTION_NAME, .[.Image, .Sampler], "uv: f32x2, lod: f32",                 "u32x4", ._2D, .SampleLod },
    .{ IMAGE_SAMPLE_INT_FUNCTION_NAME,      .[.Image, .Sampler], "uv: f32x2",                           "s32x4", ._2D, .Sample },
+   .{ IMAGE_SAMPLE_UINT_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2",                           "u32x4", ._2D, .Sample },
    .{ IMAGE_SAMPLE_BIAS_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, bias: f32",                "f32x4", ._2D, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, ddx: f32x2, ddy: f32x2",   "f32x4", ._2D, .SampleGrad },
    .{ IMAGE_GATHER_FUNCTION_NAME,          .[.Image, .Sampler], "uv: f32x2, component: s32",           "f32x4", ._2D, .Gather },
+   .{ IMAGE_GATHER_INT_FUNCTION_NAME,      .[.Image, .Sampler], "uv: f32x2, component: s32",           "s32x4", ._2D, .Gather },
+   .{ IMAGE_GATHER_UINT_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, component: s32",           "u32x4", ._2D, .Gather },
    .{ IMAGE_SAMPLE_DREF_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, reference: f32",           "f32",   ._2D, .Compare },
    .{ IMAGE_SAMPLE_DREF_LOD_FUNCTION_NAME, .[.Image, .Sampler], "uv: f32x2, reference: f32, lod: f32", "f32",   ._2D, .CompareLod },
    .{ IMAGE_DREF_GATHER_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, reference: f32",           "f32x4", ._2D, .CompareGather },
@@ -648,40 +654,54 @@ RESOURCE_FUNCTIONS :: ResourceFunction.[
    // sampled images without a sampler
    .{ IMAGE_FETCH_FUNCTION_NAME,          .[.Image], "coordinate: s32x2, lod: s32",     "f32x4", ._2D, .Fetch },
    .{ IMAGE_FETCH_INT_FUNCTION_NAME,      .[.Image], "coordinate: s32x2, lod: s32",     "s32x4", ._2D, .Fetch },
+   .{ IMAGE_FETCH_UINT_FUNCTION_NAME,     .[.Image], "coordinate: s32x2, lod: s32",     "u32x4", ._2D, .Fetch },
    .{ IMAGE_QUERY_SIZE_LOD_FUNCTION_NAME, .[.Image], "lod: s32",                        "s32x2", ._2D, .Size },
    .{ IMAGE_QUERY_LEVELS_FUNCTION_NAME,   .[.Image], "",                                "s32",   ._2D, .Levels },
 
    // 1D: the name of the 2D function + 1D
    .{ IMAGE_SAMPLE_1D_FUNCTION_NAME,            .[.Image, .Sampler], "u: f32", "f32x4", ._1D, .Sample },
    .{ IMAGE_SAMPLE_LOD_1D_FUNCTION_NAME,        .[.Image, .Sampler], "u: f32, lod: f32", "f32x4", ._1D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_INT_1D_FUNCTION_NAME,    .[.Image, .Sampler], "u: f32, lod: f32", "s32x4", ._1D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_UINT_1D_FUNCTION_NAME,   .[.Image, .Sampler], "u: f32, lod: f32", "u32x4", ._1D, .SampleLod },
    .{ IMAGE_SAMPLE_INT_1D_FUNCTION_NAME,        .[.Image, .Sampler], "u: f32", "s32x4", ._1D, .Sample },
+   .{ IMAGE_SAMPLE_UINT_1D_FUNCTION_NAME,       .[.Image, .Sampler], "u: f32", "u32x4", ._1D, .Sample },
    .{ IMAGE_SAMPLE_BIAS_1D_FUNCTION_NAME,       .[.Image, .Sampler], "u: f32, bias: f32", "f32x4", ._1D, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_1D_FUNCTION_NAME,       .[.Image, .Sampler], "u: f32, ddx: f32, ddy: f32", "f32x4", ._1D, .SampleGrad },
    .{ IMAGE_QUERY_LOD_1D_FUNCTION_NAME,         .[.Image, .Sampler], "u: f32", "f32x2", ._1D, .QueryLod },
    .{ IMAGE_FETCH_1D_FUNCTION_NAME,             .[.Image], "coordinate: s32, lod: s32", "f32x4", ._1D, .Fetch },
    .{ IMAGE_FETCH_INT_1D_FUNCTION_NAME,         .[.Image], "coordinate: s32, lod: s32", "s32x4", ._1D, .Fetch },
+   .{ IMAGE_FETCH_UINT_1D_FUNCTION_NAME,        .[.Image], "coordinate: s32, lod: s32", "u32x4", ._1D, .Fetch },
    .{ IMAGE_QUERY_SIZE_LOD_1D_FUNCTION_NAME,    .[.Image], "lod: s32", "s32", ._1D, .Size },
    .{ IMAGE_QUERY_LEVELS_1D_FUNCTION_NAME,      .[.Image], "", "s32", ._1D, .Levels },
 
    // 3D: the name of the 2D function + 3D
    .{ IMAGE_SAMPLE_3D_FUNCTION_NAME,         .[.Image, .Sampler], "uvw: f32x3",                          "f32x4", ._3D, .Sample },
    .{ IMAGE_SAMPLE_LOD_3D_FUNCTION_NAME,     .[.Image, .Sampler], "uvw: f32x3, lod: f32",                "f32x4", ._3D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_INT_3D_FUNCTION_NAME, .[.Image, .Sampler], "uvw: f32x3, lod: f32",                "s32x4", ._3D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_UINT_3D_FUNCTION_NAME, .[.Image, .Sampler], "uvw: f32x3, lod: f32",                "u32x4", ._3D, .SampleLod },
    .{ IMAGE_SAMPLE_INT_3D_FUNCTION_NAME,        .[.Image, .Sampler], "uvw: f32x3", "s32x4", ._3D, .Sample },
+   .{ IMAGE_SAMPLE_UINT_3D_FUNCTION_NAME,       .[.Image, .Sampler], "uvw: f32x3", "u32x4", ._3D, .Sample },
    .{ IMAGE_SAMPLE_BIAS_3D_FUNCTION_NAME,    .[.Image, .Sampler], "uvw: f32x3, bias: f32",               "f32x4", ._3D, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_3D_FUNCTION_NAME,    .[.Image, .Sampler], "uvw: f32x3, ddx: f32x3, ddy: f32x3",  "f32x4", ._3D, .SampleGrad },
    .{ IMAGE_QUERY_LOD_3D_FUNCTION_NAME,      .[.Image, .Sampler], "uvw: f32x3",                          "f32x2", ._3D, .QueryLod },
    .{ IMAGE_FETCH_3D_FUNCTION_NAME,          .[.Image], "coordinate: s32x3, lod: s32",                   "f32x4", ._3D, .Fetch },
    .{ IMAGE_FETCH_INT_3D_FUNCTION_NAME,         .[.Image], "coordinate: s32x3, lod: s32", "s32x4", ._3D, .Fetch },
+   .{ IMAGE_FETCH_UINT_3D_FUNCTION_NAME,        .[.Image], "coordinate: s32x3, lod: s32", "u32x4", ._3D, .Fetch },
    .{ IMAGE_QUERY_SIZE_LOD_3D_FUNCTION_NAME, .[.Image], "lod: s32",                                      "s32x3", ._3D, .Size },
    .{ IMAGE_QUERY_LEVELS_3D_FUNCTION_NAME,   .[.Image], "",                                              "s32",   ._3D, .Levels },
 
    // cube: the name of the 2D function + Cube
    .{ IMAGE_SAMPLE_CUBE_FUNCTION_NAME,          .[.Image, .Sampler], "direction: f32x3",                           "f32x4", .Cube, .Sample },
    .{ IMAGE_SAMPLE_LOD_CUBE_FUNCTION_NAME,      .[.Image, .Sampler], "direction: f32x3, lod: f32",                 "f32x4", .Cube, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_INT_CUBE_FUNCTION_NAME,  .[.Image, .Sampler], "direction: f32x3, lod: f32",                 "s32x4", .Cube, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_UINT_CUBE_FUNCTION_NAME, .[.Image, .Sampler], "direction: f32x3, lod: f32",                 "u32x4", .Cube, .SampleLod },
    .{ IMAGE_SAMPLE_INT_CUBE_FUNCTION_NAME,      .[.Image, .Sampler], "direction: f32x3", "s32x4", .Cube, .Sample },
+   .{ IMAGE_SAMPLE_UINT_CUBE_FUNCTION_NAME,     .[.Image, .Sampler], "direction: f32x3", "u32x4", .Cube, .Sample },
    .{ IMAGE_SAMPLE_BIAS_CUBE_FUNCTION_NAME,     .[.Image, .Sampler], "direction: f32x3, bias: f32",                "f32x4", .Cube, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_CUBE_FUNCTION_NAME,     .[.Image, .Sampler], "direction: f32x3, ddx: f32x3, ddy: f32x3",   "f32x4", .Cube, .SampleGrad },
    .{ IMAGE_GATHER_CUBE_FUNCTION_NAME,          .[.Image, .Sampler], "direction: f32x3, component: s32",           "f32x4", .Cube, .Gather },
+   .{ IMAGE_GATHER_INT_CUBE_FUNCTION_NAME,      .[.Image, .Sampler], "direction: f32x3, component: s32",           "s32x4", .Cube, .Gather },
+   .{ IMAGE_GATHER_UINT_CUBE_FUNCTION_NAME,     .[.Image, .Sampler], "direction: f32x3, component: s32",           "u32x4", .Cube, .Gather },
    .{ IMAGE_SAMPLE_DREF_CUBE_FUNCTION_NAME,     .[.Image, .Sampler], "direction: f32x3, reference: f32",           "f32",   .Cube, .Compare },
    .{ IMAGE_SAMPLE_DREF_LOD_CUBE_FUNCTION_NAME, .[.Image, .Sampler], "direction: f32x3, reference: f32, lod: f32", "f32",   .Cube, .CompareLod },
    .{ IMAGE_DREF_GATHER_CUBE_FUNCTION_NAME,     .[.Image, .Sampler], "direction: f32x3, reference: f32",           "f32x4", .Cube, .CompareGather },
@@ -692,26 +712,37 @@ RESOURCE_FUNCTIONS :: ResourceFunction.[
    // 2D array: the name of the 2D function + Array. the layer is after the uv (ImageQueryLodArray doesnt take it, every layer has the same lod)
    .{ IMAGE_SAMPLE_ARRAY_FUNCTION_NAME,          .[.Image, .Sampler], "uv: f32x2, layer: f32",                           "f32x4", .Array, .Sample },
    .{ IMAGE_SAMPLE_LOD_ARRAY_FUNCTION_NAME,      .[.Image, .Sampler], "uv: f32x2, layer: f32, lod: f32",                 "f32x4", .Array, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_INT_ARRAY_FUNCTION_NAME,  .[.Image, .Sampler], "uv: f32x2, layer: f32, lod: f32",                 "s32x4", .Array, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_UINT_ARRAY_FUNCTION_NAME, .[.Image, .Sampler], "uv: f32x2, layer: f32, lod: f32",                 "u32x4", .Array, .SampleLod },
    .{ IMAGE_SAMPLE_INT_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32", "s32x4", .Array, .Sample },
+   .{ IMAGE_SAMPLE_UINT_ARRAY_FUNCTION_NAME,    .[.Image, .Sampler], "uv: f32x2, layer: f32", "u32x4", .Array, .Sample },
    .{ IMAGE_SAMPLE_BIAS_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, bias: f32",                "f32x4", .Array, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, ddx: f32x2, ddy: f32x2",   "f32x4", .Array, .SampleGrad },
    .{ IMAGE_GATHER_ARRAY_FUNCTION_NAME,          .[.Image, .Sampler], "uv: f32x2, layer: f32, component: s32",           "f32x4", .Array, .Gather },
+   .{ IMAGE_GATHER_INT_ARRAY_FUNCTION_NAME,      .[.Image, .Sampler], "uv: f32x2, layer: f32, component: s32",           "s32x4", .Array, .Gather },
+   .{ IMAGE_GATHER_UINT_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, component: s32",           "u32x4", .Array, .Gather },
    .{ IMAGE_SAMPLE_DREF_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, reference: f32",           "f32",   .Array, .Compare },
    .{ IMAGE_SAMPLE_DREF_LOD_ARRAY_FUNCTION_NAME, .[.Image, .Sampler], "uv: f32x2, layer: f32, reference: f32, lod: f32", "f32",   .Array, .CompareLod },
    .{ IMAGE_DREF_GATHER_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, reference: f32",           "f32x4", .Array, .CompareGather },
    .{ IMAGE_QUERY_LOD_ARRAY_FUNCTION_NAME,       .[.Image, .Sampler], "uv: f32x2",                                       "f32x2", .Array, .QueryLod },
    .{ IMAGE_FETCH_ARRAY_FUNCTION_NAME,           .[.Image], "coordinate: s32x2, layer: s32, lod: s32",                   "f32x4", .Array, .Fetch },
    .{ IMAGE_FETCH_INT_ARRAY_FUNCTION_NAME,      .[.Image], "coordinate: s32x2, layer: s32, lod: s32", "s32x4", .Array, .Fetch },
+   .{ IMAGE_FETCH_UINT_ARRAY_FUNCTION_NAME,     .[.Image], "coordinate: s32x2, layer: s32, lod: s32", "u32x4", .Array, .Fetch },
    .{ IMAGE_QUERY_SIZE_LOD_ARRAY_FUNCTION_NAME,  .[.Image], "lod: s32",                                                  "s32x3", .Array, .Size },
    .{ IMAGE_QUERY_LEVELS_ARRAY_FUNCTION_NAME,    .[.Image], "",                                                          "s32",   .Array, .Levels },
 
    // cube array: the name of the 2D function + CubeArray. the layer is the index of the cube, not of the face. the device needs imageCubeArray
    .{ IMAGE_SAMPLE_CUBE_ARRAY_FUNCTION_NAME,         .[.Image, .Sampler], "direction: f32x3, layer: f32", "f32x4", .CubeArray, .Sample },
    .{ IMAGE_SAMPLE_LOD_CUBE_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "direction: f32x3, layer: f32, lod: f32", "f32x4", .CubeArray, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_INT_CUBE_ARRAY_FUNCTION_NAME, .[.Image, .Sampler], "direction: f32x3, layer: f32, lod: f32", "s32x4", .CubeArray, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_UINT_CUBE_ARRAY_FUNCTION_NAME, .[.Image, .Sampler], "direction: f32x3, layer: f32, lod: f32", "u32x4", .CubeArray, .SampleLod },
    .{ IMAGE_SAMPLE_INT_CUBE_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "direction: f32x3, layer: f32", "s32x4", .CubeArray, .Sample },
+   .{ IMAGE_SAMPLE_UINT_CUBE_ARRAY_FUNCTION_NAME,    .[.Image, .Sampler], "direction: f32x3, layer: f32", "u32x4", .CubeArray, .Sample },
    .{ IMAGE_SAMPLE_BIAS_CUBE_ARRAY_FUNCTION_NAME,    .[.Image, .Sampler], "direction: f32x3, layer: f32, bias: f32", "f32x4", .CubeArray, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_CUBE_ARRAY_FUNCTION_NAME,    .[.Image, .Sampler], "direction: f32x3, layer: f32, ddx: f32x3, ddy: f32x3", "f32x4", .CubeArray, .SampleGrad },
    .{ IMAGE_GATHER_CUBE_ARRAY_FUNCTION_NAME,         .[.Image, .Sampler], "direction: f32x3, layer: f32, component: s32", "f32x4", .CubeArray, .Gather },
+   .{ IMAGE_GATHER_INT_CUBE_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "direction: f32x3, layer: f32, component: s32", "s32x4", .CubeArray, .Gather },
+   .{ IMAGE_GATHER_UINT_CUBE_ARRAY_FUNCTION_NAME,    .[.Image, .Sampler], "direction: f32x3, layer: f32, component: s32", "u32x4", .CubeArray, .Gather },
    .{ IMAGE_SAMPLE_DREF_CUBE_ARRAY_FUNCTION_NAME,    .[.Image, .Sampler], "direction: f32x3, layer: f32, reference: f32", "f32", .CubeArray, .Compare },
    .{ IMAGE_SAMPLE_DREF_LOD_CUBE_ARRAY_FUNCTION_NAME, .[.Image, .Sampler], "direction: f32x3, layer: f32, reference: f32, lod: f32", "f32", .CubeArray, .CompareLod },
    .{ IMAGE_DREF_GATHER_CUBE_ARRAY_FUNCTION_NAME,    .[.Image, .Sampler], "direction: f32x3, layer: f32, reference: f32", "f32x4", .CubeArray, .CompareGather },
@@ -724,32 +755,48 @@ RESOURCE_FUNCTIONS :: ResourceFunction.[
    //    ImageSampleLodOffset(images[i], samplers[s], uv, 0, .{ 1, 0 })   // the texel on the right
    .{ IMAGE_SAMPLE_OFFSET_FUNCTION_NAME,                .[.Image, .Sampler], "uv: f32x2, offset: s32x2",                                       "f32x4", ._2D, .Sample },
    .{ IMAGE_SAMPLE_LOD_OFFSET_FUNCTION_NAME,            .[.Image, .Sampler], "uv: f32x2, lod: f32, offset: s32x2",                             "f32x4", ._2D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_OFFSET_INT_FUNCTION_NAME,        .[.Image, .Sampler], "uv: f32x2, lod: f32, offset: s32x2",                             "s32x4", ._2D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_OFFSET_UINT_FUNCTION_NAME,       .[.Image, .Sampler], "uv: f32x2, lod: f32, offset: s32x2",                             "u32x4", ._2D, .SampleLod },
    .{ IMAGE_SAMPLE_OFFSET_INT_FUNCTION_NAME,            .[.Image, .Sampler], "uv: f32x2, offset: s32x2",                                       "s32x4", ._2D, .Sample },
+   .{ IMAGE_SAMPLE_OFFSET_UINT_FUNCTION_NAME,           .[.Image, .Sampler], "uv: f32x2, offset: s32x2",                                       "u32x4", ._2D, .Sample },
    .{ IMAGE_SAMPLE_BIAS_OFFSET_FUNCTION_NAME,           .[.Image, .Sampler], "uv: f32x2, bias: f32, offset: s32x2",                            "f32x4", ._2D, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_OFFSET_FUNCTION_NAME,           .[.Image, .Sampler], "uv: f32x2, ddx: f32x2, ddy: f32x2, offset: s32x2",               "f32x4", ._2D, .SampleGrad },
    .{ IMAGE_GATHER_OFFSET_FUNCTION_NAME,                .[.Image, .Sampler], "uv: f32x2, component: s32, offset: s32x2",                       "f32x4", ._2D, .Gather },
+   .{ IMAGE_GATHER_OFFSET_INT_FUNCTION_NAME,            .[.Image, .Sampler], "uv: f32x2, component: s32, offset: s32x2",                       "s32x4", ._2D, .Gather },
+   .{ IMAGE_GATHER_OFFSET_UINT_FUNCTION_NAME,           .[.Image, .Sampler], "uv: f32x2, component: s32, offset: s32x2",                       "u32x4", ._2D, .Gather },
    .{ IMAGE_SAMPLE_DREF_OFFSET_FUNCTION_NAME,           .[.Image, .Sampler], "uv: f32x2, reference: f32, offset: s32x2",                       "f32",   ._2D, .Compare },
    .{ IMAGE_SAMPLE_DREF_LOD_OFFSET_FUNCTION_NAME,       .[.Image, .Sampler], "uv: f32x2, reference: f32, lod: f32, offset: s32x2",             "f32",   ._2D, .CompareLod },
    .{ IMAGE_DREF_GATHER_OFFSET_FUNCTION_NAME,           .[.Image, .Sampler], "uv: f32x2, reference: f32, offset: s32x2",                       "f32x4", ._2D, .CompareGather },
 
    .{ IMAGE_SAMPLE_OFFSET_1D_FUNCTION_NAME,             .[.Image, .Sampler], "u: f32, offset: s32",                                            "f32x4", ._1D, .Sample },
    .{ IMAGE_SAMPLE_LOD_OFFSET_1D_FUNCTION_NAME,         .[.Image, .Sampler], "u: f32, lod: f32, offset: s32",                                  "f32x4", ._1D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_OFFSET_INT_1D_FUNCTION_NAME,     .[.Image, .Sampler], "u: f32, lod: f32, offset: s32",                                  "s32x4", ._1D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_OFFSET_UINT_1D_FUNCTION_NAME,    .[.Image, .Sampler], "u: f32, lod: f32, offset: s32",                                  "u32x4", ._1D, .SampleLod },
    .{ IMAGE_SAMPLE_OFFSET_INT_1D_FUNCTION_NAME,         .[.Image, .Sampler], "u: f32, offset: s32",                                            "s32x4", ._1D, .Sample },
+   .{ IMAGE_SAMPLE_OFFSET_UINT_1D_FUNCTION_NAME,        .[.Image, .Sampler], "u: f32, offset: s32",                                            "u32x4", ._1D, .Sample },
    .{ IMAGE_SAMPLE_BIAS_OFFSET_1D_FUNCTION_NAME,        .[.Image, .Sampler], "u: f32, bias: f32, offset: s32",                                 "f32x4", ._1D, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_OFFSET_1D_FUNCTION_NAME,        .[.Image, .Sampler], "u: f32, ddx: f32, ddy: f32, offset: s32",                        "f32x4", ._1D, .SampleGrad },
 
    .{ IMAGE_SAMPLE_OFFSET_3D_FUNCTION_NAME,             .[.Image, .Sampler], "uvw: f32x3, offset: s32x3",                                      "f32x4", ._3D, .Sample },
    .{ IMAGE_SAMPLE_LOD_OFFSET_3D_FUNCTION_NAME,         .[.Image, .Sampler], "uvw: f32x3, lod: f32, offset: s32x3",                            "f32x4", ._3D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_OFFSET_INT_3D_FUNCTION_NAME,     .[.Image, .Sampler], "uvw: f32x3, lod: f32, offset: s32x3",                            "s32x4", ._3D, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_OFFSET_UINT_3D_FUNCTION_NAME,    .[.Image, .Sampler], "uvw: f32x3, lod: f32, offset: s32x3",                            "u32x4", ._3D, .SampleLod },
    .{ IMAGE_SAMPLE_OFFSET_INT_3D_FUNCTION_NAME,         .[.Image, .Sampler], "uvw: f32x3, offset: s32x3",                                      "s32x4", ._3D, .Sample },
+   .{ IMAGE_SAMPLE_OFFSET_UINT_3D_FUNCTION_NAME,        .[.Image, .Sampler], "uvw: f32x3, offset: s32x3",                                      "u32x4", ._3D, .Sample },
    .{ IMAGE_SAMPLE_BIAS_OFFSET_3D_FUNCTION_NAME,        .[.Image, .Sampler], "uvw: f32x3, bias: f32, offset: s32x3",                           "f32x4", ._3D, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_OFFSET_3D_FUNCTION_NAME,        .[.Image, .Sampler], "uvw: f32x3, ddx: f32x3, ddy: f32x3, offset: s32x3",              "f32x4", ._3D, .SampleGrad },
 
    .{ IMAGE_SAMPLE_OFFSET_ARRAY_FUNCTION_NAME,          .[.Image, .Sampler], "uv: f32x2, layer: f32, offset: s32x2",                           "f32x4", .Array, .Sample },
    .{ IMAGE_SAMPLE_LOD_OFFSET_ARRAY_FUNCTION_NAME,      .[.Image, .Sampler], "uv: f32x2, layer: f32, lod: f32, offset: s32x2",                 "f32x4", .Array, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_OFFSET_INT_ARRAY_FUNCTION_NAME,  .[.Image, .Sampler], "uv: f32x2, layer: f32, lod: f32, offset: s32x2",                 "s32x4", .Array, .SampleLod },
+   .{ IMAGE_SAMPLE_LOD_OFFSET_UINT_ARRAY_FUNCTION_NAME, .[.Image, .Sampler], "uv: f32x2, layer: f32, lod: f32, offset: s32x2",                 "u32x4", .Array, .SampleLod },
    .{ IMAGE_SAMPLE_OFFSET_INT_ARRAY_FUNCTION_NAME,      .[.Image, .Sampler], "uv: f32x2, layer: f32, offset: s32x2",                           "s32x4", .Array, .Sample },
+   .{ IMAGE_SAMPLE_OFFSET_UINT_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, offset: s32x2",                           "u32x4", .Array, .Sample },
    .{ IMAGE_SAMPLE_BIAS_OFFSET_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, bias: f32, offset: s32x2",                "f32x4", .Array, .SampleBias },
    .{ IMAGE_SAMPLE_GRAD_OFFSET_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, ddx: f32x2, ddy: f32x2, offset: s32x2",   "f32x4", .Array, .SampleGrad },
    .{ IMAGE_GATHER_OFFSET_ARRAY_FUNCTION_NAME,          .[.Image, .Sampler], "uv: f32x2, layer: f32, component: s32, offset: s32x2",           "f32x4", .Array, .Gather },
+   .{ IMAGE_GATHER_OFFSET_INT_ARRAY_FUNCTION_NAME,      .[.Image, .Sampler], "uv: f32x2, layer: f32, component: s32, offset: s32x2",           "s32x4", .Array, .Gather },
+   .{ IMAGE_GATHER_OFFSET_UINT_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, component: s32, offset: s32x2",           "u32x4", .Array, .Gather },
    .{ IMAGE_SAMPLE_DREF_OFFSET_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, reference: f32, offset: s32x2",           "f32",   .Array, .Compare },
    .{ IMAGE_SAMPLE_DREF_LOD_OFFSET_ARRAY_FUNCTION_NAME, .[.Image, .Sampler], "uv: f32x2, layer: f32, reference: f32, lod: f32, offset: s32x2", "f32",   .Array, .CompareLod },
    .{ IMAGE_DREF_GATHER_OFFSET_ARRAY_FUNCTION_NAME,     .[.Image, .Sampler], "uv: f32x2, layer: f32, reference: f32, offset: s32x2",           "f32x4", .Array, .CompareGather },
@@ -757,6 +804,7 @@ RESOURCE_FUNCTIONS :: ResourceFunction.[
    // multisampled 2D: the name of the 2D function + MS (before the type: ImageFetchMSs32). the sample index takes the place of the lod
    .{ IMAGE_FETCH_MS_FUNCTION_NAME,      .[.Image], "coordinate: s32x2, sample: s32",  "f32x4", .MS, .Fetch },
    .{ IMAGE_FETCH_INT_MS_FUNCTION_NAME,  .[.Image], "coordinate: s32x2, sample: s32",  "s32x4", .MS, .Fetch },
+   .{ IMAGE_FETCH_UINT_MS_FUNCTION_NAME, .[.Image], "coordinate: s32x2, sample: s32",  "u32x4", .MS, .Fetch },
    .{ IMAGE_QUERY_SIZE_MS_FUNCTION_NAME, .[.Image], "",                                "s32x2", .MS, .Size },      // no lod, multisampled images have no mips
    .{ IMAGE_QUERY_SAMPLES_FUNCTION_NAME, .[.Image], "",                                "s32",   .MS, .Samples },
 
@@ -1425,20 +1473,28 @@ SAMPLER_HEAP_VARIABLE_NAME                :: "samplers";
 IMAGE_SAMPLE_FUNCTION_NAME                :: "ImageSample";
 IMAGE_SAMPLE_3D_FUNCTION_NAME             :: "ImageSample3D";
 IMAGE_SAMPLE_INT_FUNCTION_NAME            :: "ImageSamples32";
+IMAGE_SAMPLE_UINT_FUNCTION_NAME           :: "ImageSampleu32";
 IMAGE_SAMPLE_LOD_FUNCTION_NAME            :: "ImageSampleLod";
+IMAGE_SAMPLE_LOD_INT_FUNCTION_NAME        :: "ImageSampleLods32";
+IMAGE_SAMPLE_LOD_UINT_FUNCTION_NAME       :: "ImageSampleLodu32";
 IMAGE_WRITE_FUNCTION_NAME                 :: "ImageWrite";
 IMAGE_SAMPLE_BIAS_FUNCTION_NAME           :: "ImageSampleBias";
 IMAGE_SAMPLE_GRAD_FUNCTION_NAME           :: "ImageSampleGrad";
 IMAGE_GATHER_FUNCTION_NAME                :: "ImageGather";
+IMAGE_GATHER_INT_FUNCTION_NAME            :: "ImageGathers32";
+IMAGE_GATHER_UINT_FUNCTION_NAME           :: "ImageGatheru32";
 IMAGE_SAMPLE_DREF_FUNCTION_NAME           :: "ImageSampleDref";
 IMAGE_SAMPLE_DREF_LOD_FUNCTION_NAME       :: "ImageSampleDrefLod";
 IMAGE_DREF_GATHER_FUNCTION_NAME           :: "ImageDrefGather";
 IMAGE_QUERY_LOD_FUNCTION_NAME             :: "ImageQueryLod";
 IMAGE_FETCH_FUNCTION_NAME                 :: "ImageFetch";
 IMAGE_FETCH_INT_FUNCTION_NAME             :: "ImageFetchs32";
+IMAGE_FETCH_UINT_FUNCTION_NAME            :: "ImageFetchu32";
 IMAGE_QUERY_SIZE_LOD_FUNCTION_NAME        :: "ImageQuerySizeLod";
 IMAGE_QUERY_LEVELS_FUNCTION_NAME          :: "ImageQueryLevels";
 IMAGE_SAMPLE_LOD_3D_FUNCTION_NAME         :: "ImageSampleLod3D";
+IMAGE_SAMPLE_LOD_INT_3D_FUNCTION_NAME     :: "ImageSampleLod3Ds32";
+IMAGE_SAMPLE_LOD_UINT_3D_FUNCTION_NAME    :: "ImageSampleLod3Du32";
 IMAGE_SAMPLE_BIAS_3D_FUNCTION_NAME        :: "ImageSampleBias3D";
 IMAGE_SAMPLE_GRAD_3D_FUNCTION_NAME        :: "ImageSampleGrad3D";
 IMAGE_QUERY_LOD_3D_FUNCTION_NAME          :: "ImageQueryLod3D";
@@ -1447,9 +1503,13 @@ IMAGE_QUERY_SIZE_LOD_3D_FUNCTION_NAME     :: "ImageQuerySizeLod3D";
 IMAGE_QUERY_LEVELS_3D_FUNCTION_NAME       :: "ImageQueryLevels3D";
 IMAGE_SAMPLE_CUBE_FUNCTION_NAME           :: "ImageSampleCube";
 IMAGE_SAMPLE_LOD_CUBE_FUNCTION_NAME       :: "ImageSampleLodCube";
+IMAGE_SAMPLE_LOD_INT_CUBE_FUNCTION_NAME   :: "ImageSampleLodCubes32";
+IMAGE_SAMPLE_LOD_UINT_CUBE_FUNCTION_NAME  :: "ImageSampleLodCubeu32";
 IMAGE_SAMPLE_BIAS_CUBE_FUNCTION_NAME      :: "ImageSampleBiasCube";
 IMAGE_SAMPLE_GRAD_CUBE_FUNCTION_NAME      :: "ImageSampleGradCube";
 IMAGE_GATHER_CUBE_FUNCTION_NAME           :: "ImageGatherCube";
+IMAGE_GATHER_INT_CUBE_FUNCTION_NAME       :: "ImageGatherCubes32";
+IMAGE_GATHER_UINT_CUBE_FUNCTION_NAME      :: "ImageGatherCubeu32";
 IMAGE_SAMPLE_DREF_CUBE_FUNCTION_NAME      :: "ImageSampleDrefCube";
 IMAGE_SAMPLE_DREF_LOD_CUBE_FUNCTION_NAME  :: "ImageSampleDrefLodCube";
 IMAGE_DREF_GATHER_CUBE_FUNCTION_NAME      :: "ImageDrefGatherCube";
@@ -1458,9 +1518,13 @@ IMAGE_QUERY_SIZE_LOD_CUBE_FUNCTION_NAME   :: "ImageQuerySizeLodCube";
 IMAGE_QUERY_LEVELS_CUBE_FUNCTION_NAME     :: "ImageQueryLevelsCube";
 IMAGE_SAMPLE_ARRAY_FUNCTION_NAME          :: "ImageSampleArray";
 IMAGE_SAMPLE_LOD_ARRAY_FUNCTION_NAME      :: "ImageSampleLodArray";
+IMAGE_SAMPLE_LOD_INT_ARRAY_FUNCTION_NAME  :: "ImageSampleLodArrays32";
+IMAGE_SAMPLE_LOD_UINT_ARRAY_FUNCTION_NAME :: "ImageSampleLodArrayu32";
 IMAGE_SAMPLE_BIAS_ARRAY_FUNCTION_NAME     :: "ImageSampleBiasArray";
 IMAGE_SAMPLE_GRAD_ARRAY_FUNCTION_NAME     :: "ImageSampleGradArray";
 IMAGE_GATHER_ARRAY_FUNCTION_NAME          :: "ImageGatherArray";
+IMAGE_GATHER_INT_ARRAY_FUNCTION_NAME      :: "ImageGatherArrays32";
+IMAGE_GATHER_UINT_ARRAY_FUNCTION_NAME     :: "ImageGatherArrayu32";
 IMAGE_SAMPLE_DREF_ARRAY_FUNCTION_NAME     :: "ImageSampleDrefArray";
 IMAGE_SAMPLE_DREF_LOD_ARRAY_FUNCTION_NAME :: "ImageSampleDrefLodArray";
 IMAGE_DREF_GATHER_ARRAY_FUNCTION_NAME     :: "ImageDrefGatherArray";
@@ -1470,6 +1534,7 @@ IMAGE_QUERY_SIZE_LOD_ARRAY_FUNCTION_NAME  :: "ImageQuerySizeLodArray";
 IMAGE_QUERY_LEVELS_ARRAY_FUNCTION_NAME    :: "ImageQueryLevelsArray";
 IMAGE_FETCH_MS_FUNCTION_NAME              :: "ImageFetchMS";
 IMAGE_FETCH_INT_MS_FUNCTION_NAME          :: "ImageFetchMSs32";
+IMAGE_FETCH_UINT_MS_FUNCTION_NAME         :: "ImageFetchMSu32";
 IMAGE_QUERY_SIZE_MS_FUNCTION_NAME         :: "ImageQuerySizeMS";
 IMAGE_QUERY_SAMPLES_FUNCTION_NAME         :: "ImageQuerySamples";
 IMAGE_READ_FUNCTION_NAME                  :: "ImageRead";
@@ -1482,6 +1547,8 @@ IMAGE_READ_UINT_ARRAY_FUNCTION_NAME       :: "ImageReadArrayu32";
 IMAGE_QUERY_SIZE_FUNCTION_NAME            :: "ImageQuerySize";
 IMAGE_SAMPLE_1D_FUNCTION_NAME             :: "ImageSample1D";
 IMAGE_SAMPLE_LOD_1D_FUNCTION_NAME         :: "ImageSampleLod1D";
+IMAGE_SAMPLE_LOD_INT_1D_FUNCTION_NAME     :: "ImageSampleLod1Ds32";
+IMAGE_SAMPLE_LOD_UINT_1D_FUNCTION_NAME    :: "ImageSampleLod1Du32";
 IMAGE_SAMPLE_BIAS_1D_FUNCTION_NAME        :: "ImageSampleBias1D";
 IMAGE_SAMPLE_GRAD_1D_FUNCTION_NAME        :: "ImageSampleGrad1D";
 IMAGE_QUERY_LOD_1D_FUNCTION_NAME          :: "ImageQueryLod1D";
@@ -1489,18 +1556,30 @@ IMAGE_FETCH_1D_FUNCTION_NAME              :: "ImageFetch1D";
 IMAGE_QUERY_SIZE_LOD_1D_FUNCTION_NAME     :: "ImageQuerySizeLod1D";
 IMAGE_QUERY_LEVELS_1D_FUNCTION_NAME       :: "ImageQueryLevels1D";
 IMAGE_SAMPLE_INT_1D_FUNCTION_NAME         :: "ImageSample1Ds32";
+IMAGE_SAMPLE_UINT_1D_FUNCTION_NAME        :: "ImageSample1Du32";
 IMAGE_SAMPLE_INT_3D_FUNCTION_NAME         :: "ImageSample3Ds32";
+IMAGE_SAMPLE_UINT_3D_FUNCTION_NAME        :: "ImageSample3Du32";
 IMAGE_SAMPLE_INT_CUBE_FUNCTION_NAME       :: "ImageSampleCubes32";
+IMAGE_SAMPLE_UINT_CUBE_FUNCTION_NAME      :: "ImageSampleCubeu32";
 IMAGE_SAMPLE_INT_ARRAY_FUNCTION_NAME      :: "ImageSampleArrays32";
+IMAGE_SAMPLE_UINT_ARRAY_FUNCTION_NAME     :: "ImageSampleArrayu32";
 IMAGE_FETCH_INT_1D_FUNCTION_NAME          :: "ImageFetch1Ds32";
+IMAGE_FETCH_UINT_1D_FUNCTION_NAME         :: "ImageFetch1Du32";
 IMAGE_FETCH_INT_3D_FUNCTION_NAME          :: "ImageFetch3Ds32";
+IMAGE_FETCH_UINT_3D_FUNCTION_NAME         :: "ImageFetch3Du32";
 IMAGE_FETCH_INT_ARRAY_FUNCTION_NAME       :: "ImageFetchArrays32";
+IMAGE_FETCH_UINT_ARRAY_FUNCTION_NAME      :: "ImageFetchArrayu32";
 IMAGE_SAMPLE_CUBE_ARRAY_FUNCTION_NAME     :: "ImageSampleCubeArray";
 IMAGE_SAMPLE_LOD_CUBE_ARRAY_FUNCTION_NAME :: "ImageSampleLodCubeArray";
+IMAGE_SAMPLE_LOD_INT_CUBE_ARRAY_FUNCTION_NAME :: "ImageSampleLodCubeArrays32";
+IMAGE_SAMPLE_LOD_UINT_CUBE_ARRAY_FUNCTION_NAME :: "ImageSampleLodCubeArrayu32";
 IMAGE_SAMPLE_INT_CUBE_ARRAY_FUNCTION_NAME :: "ImageSampleCubeArrays32";
+IMAGE_SAMPLE_UINT_CUBE_ARRAY_FUNCTION_NAME :: "ImageSampleCubeArrayu32";
 IMAGE_SAMPLE_BIAS_CUBE_ARRAY_FUNCTION_NAME :: "ImageSampleBiasCubeArray";
 IMAGE_SAMPLE_GRAD_CUBE_ARRAY_FUNCTION_NAME :: "ImageSampleGradCubeArray";
 IMAGE_GATHER_CUBE_ARRAY_FUNCTION_NAME     :: "ImageGatherCubeArray";
+IMAGE_GATHER_INT_CUBE_ARRAY_FUNCTION_NAME :: "ImageGatherCubeArrays32";
+IMAGE_GATHER_UINT_CUBE_ARRAY_FUNCTION_NAME :: "ImageGatherCubeArrayu32";
 IMAGE_SAMPLE_DREF_CUBE_ARRAY_FUNCTION_NAME :: "ImageSampleDrefCubeArray";
 IMAGE_SAMPLE_DREF_LOD_CUBE_ARRAY_FUNCTION_NAME :: "ImageSampleDrefLodCubeArray";
 IMAGE_DREF_GATHER_CUBE_ARRAY_FUNCTION_NAME :: "ImageDrefGatherCubeArray";
@@ -1512,29 +1591,45 @@ IMAGE_QUERY_SIZE_3D_FUNCTION_NAME         :: "ImageQuerySize3D";
 IMAGE_QUERY_SIZE_ARRAY_FUNCTION_NAME      :: "ImageQuerySizeArray";
 IMAGE_SAMPLE_OFFSET_FUNCTION_NAME         :: "ImageSampleOffset";
 IMAGE_SAMPLE_LOD_OFFSET_FUNCTION_NAME     :: "ImageSampleLodOffset";
+IMAGE_SAMPLE_LOD_OFFSET_INT_FUNCTION_NAME :: "ImageSampleLodOffsets32";
+IMAGE_SAMPLE_LOD_OFFSET_UINT_FUNCTION_NAME :: "ImageSampleLodOffsetu32";
 IMAGE_SAMPLE_OFFSET_INT_FUNCTION_NAME     :: "ImageSampleOffsets32";
+IMAGE_SAMPLE_OFFSET_UINT_FUNCTION_NAME    :: "ImageSampleOffsetu32";
 IMAGE_SAMPLE_BIAS_OFFSET_FUNCTION_NAME    :: "ImageSampleBiasOffset";
 IMAGE_SAMPLE_GRAD_OFFSET_FUNCTION_NAME    :: "ImageSampleGradOffset";
 IMAGE_GATHER_OFFSET_FUNCTION_NAME         :: "ImageGatherOffset";
+IMAGE_GATHER_OFFSET_INT_FUNCTION_NAME     :: "ImageGatherOffsets32";
+IMAGE_GATHER_OFFSET_UINT_FUNCTION_NAME    :: "ImageGatherOffsetu32";
 IMAGE_SAMPLE_DREF_OFFSET_FUNCTION_NAME    :: "ImageSampleDrefOffset";
 IMAGE_SAMPLE_DREF_LOD_OFFSET_FUNCTION_NAME :: "ImageSampleDrefLodOffset";
 IMAGE_DREF_GATHER_OFFSET_FUNCTION_NAME    :: "ImageDrefGatherOffset";
 IMAGE_SAMPLE_OFFSET_1D_FUNCTION_NAME      :: "ImageSampleOffset1D";
 IMAGE_SAMPLE_LOD_OFFSET_1D_FUNCTION_NAME  :: "ImageSampleLodOffset1D";
+IMAGE_SAMPLE_LOD_OFFSET_INT_1D_FUNCTION_NAME :: "ImageSampleLodOffset1Ds32";
+IMAGE_SAMPLE_LOD_OFFSET_UINT_1D_FUNCTION_NAME :: "ImageSampleLodOffset1Du32";
 IMAGE_SAMPLE_OFFSET_INT_1D_FUNCTION_NAME  :: "ImageSampleOffset1Ds32";
+IMAGE_SAMPLE_OFFSET_UINT_1D_FUNCTION_NAME :: "ImageSampleOffset1Du32";
 IMAGE_SAMPLE_BIAS_OFFSET_1D_FUNCTION_NAME :: "ImageSampleBiasOffset1D";
 IMAGE_SAMPLE_GRAD_OFFSET_1D_FUNCTION_NAME :: "ImageSampleGradOffset1D";
 IMAGE_SAMPLE_OFFSET_3D_FUNCTION_NAME      :: "ImageSampleOffset3D";
 IMAGE_SAMPLE_LOD_OFFSET_3D_FUNCTION_NAME  :: "ImageSampleLodOffset3D";
+IMAGE_SAMPLE_LOD_OFFSET_INT_3D_FUNCTION_NAME :: "ImageSampleLodOffset3Ds32";
+IMAGE_SAMPLE_LOD_OFFSET_UINT_3D_FUNCTION_NAME :: "ImageSampleLodOffset3Du32";
 IMAGE_SAMPLE_OFFSET_INT_3D_FUNCTION_NAME  :: "ImageSampleOffset3Ds32";
+IMAGE_SAMPLE_OFFSET_UINT_3D_FUNCTION_NAME :: "ImageSampleOffset3Du32";
 IMAGE_SAMPLE_BIAS_OFFSET_3D_FUNCTION_NAME :: "ImageSampleBiasOffset3D";
 IMAGE_SAMPLE_GRAD_OFFSET_3D_FUNCTION_NAME :: "ImageSampleGradOffset3D";
 IMAGE_SAMPLE_OFFSET_ARRAY_FUNCTION_NAME   :: "ImageSampleOffsetArray";
 IMAGE_SAMPLE_LOD_OFFSET_ARRAY_FUNCTION_NAME :: "ImageSampleLodOffsetArray";
+IMAGE_SAMPLE_LOD_OFFSET_INT_ARRAY_FUNCTION_NAME :: "ImageSampleLodOffsetArrays32";
+IMAGE_SAMPLE_LOD_OFFSET_UINT_ARRAY_FUNCTION_NAME :: "ImageSampleLodOffsetArrayu32";
 IMAGE_SAMPLE_OFFSET_INT_ARRAY_FUNCTION_NAME :: "ImageSampleOffsetArrays32";
+IMAGE_SAMPLE_OFFSET_UINT_ARRAY_FUNCTION_NAME :: "ImageSampleOffsetArrayu32";
 IMAGE_SAMPLE_BIAS_OFFSET_ARRAY_FUNCTION_NAME :: "ImageSampleBiasOffsetArray";
 IMAGE_SAMPLE_GRAD_OFFSET_ARRAY_FUNCTION_NAME :: "ImageSampleGradOffsetArray";
 IMAGE_GATHER_OFFSET_ARRAY_FUNCTION_NAME   :: "ImageGatherOffsetArray";
+IMAGE_GATHER_OFFSET_INT_ARRAY_FUNCTION_NAME :: "ImageGatherOffsetArrays32";
+IMAGE_GATHER_OFFSET_UINT_ARRAY_FUNCTION_NAME :: "ImageGatherOffsetArrayu32";
 IMAGE_SAMPLE_DREF_OFFSET_ARRAY_FUNCTION_NAME :: "ImageSampleDrefOffsetArray";
 IMAGE_SAMPLE_DREF_LOD_OFFSET_ARRAY_FUNCTION_NAME :: "ImageSampleDrefLodOffsetArray";
 IMAGE_DREF_GATHER_OFFSET_ARRAY_FUNCTION_NAME :: "ImageDrefGatherOffsetArray";

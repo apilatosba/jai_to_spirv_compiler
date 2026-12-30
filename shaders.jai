@@ -5494,6 +5494,78 @@ TestImageKindsInt :: (v: TestOut, p: TestPrim, data: *TestImageKindsData) -> f32
    return .{};
 } @fragment
 
+// the u32 functions, for _UINT images
+TestImageKindsUint :: (v: TestOut, p: TestPrim, data: *TestImageKindsData) -> f32x4 {
+   using spirvIntrinsics;
+   s := data.sampler;
+   u := v.uv.x;
+   uvw := f32x3.{ v.uv.x, v.uv.y, 1 };
+   data.u += ImageSampleu32(images[data.images[0]], samplers[s], v.uv) + ImageSampleu32(data.images[0], s, v.uv);
+   data.u += ImageSample1Du32(images[data.images[1]], samplers[s], u) + ImageSample1Du32(data.images[1], s, u);
+   data.u += ImageSample3Du32(images[data.images[2]], samplers[s], uvw) + ImageSample3Du32(data.images[2], s, uvw);
+   data.u += ImageSampleCubeu32(images[data.images[3]], samplers[s], uvw) + ImageSampleCubeu32(data.images[3], s, uvw);
+   data.u += ImageSampleArrayu32(images[data.images[4]], samplers[s], v.uv, 1) + ImageSampleArrayu32(data.images[4], s, v.uv, 1);
+   data.u += ImageSampleCubeArrayu32(images[data.images[5]], samplers[s], uvw, 1) + ImageSampleCubeArrayu32(data.images[5], s, uvw, 1);
+   data.u += ImageSampleOffsetu32(images[data.images[0]], samplers[s], v.uv, .{ 1, 2 }) + ImageSampleOffsetu32(data.images[0], s, v.uv, .{ 1, 2 });
+   data.u += ImageSampleOffset1Du32(images[data.images[1]], samplers[s], u, 1) + ImageSampleOffset1Du32(data.images[1], s, u, 1);
+   data.u += ImageSampleOffset3Du32(images[data.images[2]], samplers[s], uvw, .{ 1, 2, 3 }) + ImageSampleOffset3Du32(data.images[2], s, uvw, .{ 1, 2, 3 });
+   data.u += ImageSampleOffsetArrayu32(images[data.images[4]], samplers[s], v.uv, 1, .{ 1, 2 }) + ImageSampleOffsetArrayu32(data.images[4], s, v.uv, 1, .{ 1, 2 });
+   data.u += ImageFetchu32(images[data.images[0]], .{ 1, 2 }, 0) + ImageFetchu32(data.images[0], .{ 1, 2 }, 0);
+   data.u += ImageFetch1Du32(images[data.images[1]], 1, 0) + ImageFetch1Du32(data.images[1], 1, 0);
+   data.u += ImageFetch3Du32(images[data.images[2]], .{ 1, 2, 3 }, 0) + ImageFetch3Du32(data.images[2], .{ 1, 2, 3 }, 0);
+   data.u += ImageFetchArrayu32(images[data.images[4]], .{ 1, 2 }, 3, 0) + ImageFetchArrayu32(data.images[4], .{ 1, 2 }, 3, 0);
+   data.u += ImageFetchMSu32(images[data.images[6]], .{ 1, 2 }, 3) + ImageFetchMSu32(data.images[6], .{ 1, 2 }, 3);
+   return .{};
+} @fragment
+
+// a gather of integers. it doesnt need derivatives, so it is in every stage
+TestImageGatherInt :: (data: *TestImageKindsData) {
+   using spirvIntrinsics;
+   s := data.sampler;
+   uv := f32x2.{ cast(f32) globalinvocationid.x, cast(f32) globalinvocationid.y } / 64;
+   uvw := f32x3.{ uv.x, uv.y, 1 };
+   data.i += ImageGathers32(images[data.images[0]], samplers[s], uv, 0) + ImageGathers32(data.images[0], s, uv, 0);
+   data.i += ImageGatherCubes32(images[data.images[1]], samplers[s], uvw, 1) + ImageGatherCubes32(data.images[1], s, uvw, 1);
+   data.i += ImageGatherArrays32(images[data.images[2]], samplers[s], uv, 1, 2) + ImageGatherArrays32(data.images[2], s, uv, 1, 2);
+   data.i += ImageGatherCubeArrays32(images[data.images[3]], samplers[s], uvw, 1, 3) + ImageGatherCubeArrays32(data.images[3], s, uvw, 1, 3);
+   data.i += ImageGatherOffsets32(images[data.images[0]], samplers[s], uv, 1, .{ 2, 3 }) + ImageGatherOffsets32(data.images[0], s, uv, 1, .{ 2, 3 });
+   data.i += ImageGatherOffsetArrays32(images[data.images[2]], samplers[s], uv, 1, 1, .{ 2, 3 }) + ImageGatherOffsetArrays32(data.images[2], s, uv, 1, 1, .{ 2, 3 });
+   data.u += ImageGatheru32(images[data.images[4]], samplers[s], uv, 0) + ImageGatheru32(data.images[4], s, uv, 0);
+   data.u += ImageGatherCubeu32(images[data.images[5]], samplers[s], uvw, 1) + ImageGatherCubeu32(data.images[5], s, uvw, 1);
+   data.u += ImageGatherArrayu32(images[data.images[6]], samplers[s], uv, 1, 2) + ImageGatherArrayu32(data.images[6], s, uv, 1, 2);
+   data.u += ImageGatherCubeArrayu32(images[data.images[7]], samplers[s], uvw, 1, 3) + ImageGatherCubeArrayu32(data.images[7], s, uvw, 1, 3);
+   data.u += ImageGatherOffsetu32(images[data.images[4]], samplers[s], uv, 1, .{ 2, 3 }) + ImageGatherOffsetu32(data.images[4], s, uv, 1, .{ 2, 3 });
+   data.u += ImageGatherOffsetArrayu32(images[data.images[6]], samplers[s], uv, 1, 1, .{ 2, 3 }) + ImageGatherOffsetArrayu32(data.images[6], s, uv, 1, 1, .{ 2, 3 });
+} @compute @8_8
+
+// ImageSampleLod of integers. the lod is given, so it is in every stage too
+TestImageSampleLodInt :: (data: *TestImageKindsData) {
+   using spirvIntrinsics;
+   s := data.sampler;
+   uv := f32x2.{ cast(f32) globalinvocationid.x, cast(f32) globalinvocationid.y } / 64;
+   uvw := f32x3.{ uv.x, uv.y, 1 };
+   data.i += ImageSampleLods32(images[data.images[0]], samplers[s], uv, data.f) + ImageSampleLods32(data.images[0], s, uv, 0);
+   data.i += ImageSampleLodOffsets32(images[data.images[0]], samplers[s], uv, data.f, .{ 1, 2 }) + ImageSampleLodOffsets32(data.images[0], s, uv, 0, .{ 1, 2 });
+   data.i += ImageSampleLod1Ds32(images[data.images[1]], samplers[s], uv.x, data.f) + ImageSampleLod1Ds32(data.images[1], s, uv.x, 0);
+   data.i += ImageSampleLodOffset1Ds32(images[data.images[1]], samplers[s], uv.x, data.f, 1) + ImageSampleLodOffset1Ds32(data.images[1], s, uv.x, 0, 1);
+   data.i += ImageSampleLod3Ds32(images[data.images[2]], samplers[s], uvw, data.f) + ImageSampleLod3Ds32(data.images[2], s, uvw, 0);
+   data.i += ImageSampleLodOffset3Ds32(images[data.images[2]], samplers[s], uvw, data.f, .{ 1, 2, 3 }) + ImageSampleLodOffset3Ds32(data.images[2], s, uvw, 0, .{ 1, 2, 3 });
+   data.i += ImageSampleLodCubes32(images[data.images[3]], samplers[s], uvw, data.f) + ImageSampleLodCubes32(data.images[3], s, uvw, 0);
+   data.i += ImageSampleLodArrays32(images[data.images[4]], samplers[s], uv, 1, data.f) + ImageSampleLodArrays32(data.images[4], s, uv, 1, 0);
+   data.i += ImageSampleLodOffsetArrays32(images[data.images[4]], samplers[s], uv, 1, data.f, .{ 1, 2 }) + ImageSampleLodOffsetArrays32(data.images[4], s, uv, 1, 0, .{ 1, 2 });
+   data.i += ImageSampleLodCubeArrays32(images[data.images[5]], samplers[s], uvw, 1, data.f) + ImageSampleLodCubeArrays32(data.images[5], s, uvw, 1, 0);
+   data.u += ImageSampleLodu32(images[data.images[6]], samplers[s], uv, data.f) + ImageSampleLodu32(data.images[6], s, uv, 0);
+   data.u += ImageSampleLodOffsetu32(images[data.images[6]], samplers[s], uv, data.f, .{ 1, 2 }) + ImageSampleLodOffsetu32(data.images[6], s, uv, 0, .{ 1, 2 });
+   data.u += ImageSampleLod1Du32(images[data.images[7]], samplers[s], uv.x, data.f) + ImageSampleLod1Du32(data.images[7], s, uv.x, 0);
+   data.u += ImageSampleLodOffset1Du32(images[data.images[7]], samplers[s], uv.x, data.f, 1) + ImageSampleLodOffset1Du32(data.images[7], s, uv.x, 0, 1);
+   data.u += ImageSampleLod3Du32(images[data.images[8]], samplers[s], uvw, data.f) + ImageSampleLod3Du32(data.images[8], s, uvw, 0);
+   data.u += ImageSampleLodOffset3Du32(images[data.images[8]], samplers[s], uvw, data.f, .{ 1, 2, 3 }) + ImageSampleLodOffset3Du32(data.images[8], s, uvw, 0, .{ 1, 2, 3 });
+   data.u += ImageSampleLodCubeu32(images[data.images[9]], samplers[s], uvw, data.f) + ImageSampleLodCubeu32(data.images[9], s, uvw, 0);
+   data.u += ImageSampleLodArrayu32(images[data.images[10]], samplers[s], uv, 1, data.f) + ImageSampleLodArrayu32(data.images[10], s, uv, 1, 0);
+   data.u += ImageSampleLodOffsetArrayu32(images[data.images[10]], samplers[s], uv, 1, data.f, .{ 1, 2 }) + ImageSampleLodOffsetArrayu32(data.images[10], s, uv, 1, 0, .{ 1, 2 });
+   data.u += ImageSampleLodCubeArrayu32(images[data.images[11]], samplers[s], uvw, 1, data.f) + ImageSampleLodCubeArrayu32(data.images[11], s, uvw, 1, 0);
+} @compute @8_8
+
 TestStorageImage1D :: (data: *TestImageKindsData) {
    using spirvIntrinsics;
    floats, integers, unsigned := data.images[0], data.images[1], data.images[2];

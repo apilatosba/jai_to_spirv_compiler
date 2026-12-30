@@ -219,6 +219,44 @@ Images_DrefOffsets :: (data: *ImageTestData) {
    ExpectAll(data, right);
 } @imagetest
 
+// ImageFetch, ImageSampleLod and ImageGather of integer images. the values dont fit in a f32, and the u32 ones dont fit in a s32
+Images_SampledIntegers :: (data: *ImageTestData) {
+   using spirvIntrinsics;
+   id := cast(s32) localinvocationindex;
+   OFFSET :: s32x2.{ -2, 5 };
+
+   if data.stage == {
+      case 0;
+         ImageWrite(images[IMAGE_R32G32B32A32_SINT], Texel(id, 0), Int(id));
+         ImageWrite(images[IMAGE_R32G32B32A32_UINT], Texel(id, 0), Uint(id));
+
+      case 2;
+         // the invocation that wrote the first of the 4 texels. the ones on its right and below are of invocations too
+         first := min(id % 8, 6) + min(id / 8, 6) * 8;
+         texel := Texel(first, 0);
+         uv    := (vectorcast(f32x2, Texel(id, 0)) + 0.5) / IMAGE_SIZE;
+         moved := (vectorcast(f32x2, Texel(id, 0) - OFFSET) + 0.5) / IMAGE_SIZE;
+         right := true;
+         right &&= all(ImageFetchs32(images[IMAGE_SINT_SAMPLED], Texel(id, 0), 0) == Int(id));
+         right &&= all(ImageFetchs32(IMAGE_SINT_SAMPLED, Texel(id, 0), 0) == Int(id));
+         right &&= all(ImageSampleLods32(images[IMAGE_SINT_SAMPLED], samplers[SAMPLER_NEAREST], uv, 0) == Int(id));
+         right &&= all(ImageSampleLods32(IMAGE_SINT_SAMPLED, SAMPLER_NEAREST, uv, 0) == Int(id));
+         right &&= all(ImageSampleLodOffsets32(images[IMAGE_SINT_SAMPLED], samplers[SAMPLER_NEAREST], moved, 0, OFFSET) == Int(id));
+         right &&= all(ImageGathers32(images[IMAGE_SINT_SAMPLED], samplers[SAMPLER_NEAREST], GatherUv(texel), 1) == s32x4.{ Int(first + 8).y, Int(first + 9).y, Int(first + 1).y, Int(first).y });
+         right &&= all(ImageGathers32(IMAGE_SINT_SAMPLED, SAMPLER_NEAREST, GatherUv(texel), 2) == s32x4.{ Int(first + 8).z, Int(first + 9).z, Int(first + 1).z, Int(first).z });
+         right &&= all(ImageGatherOffsets32(images[IMAGE_SINT_SAMPLED], samplers[SAMPLER_NEAREST], GatherUv(texel - OFFSET), 0, OFFSET) == s32x4.{ Int(first + 8).x, Int(first + 9).x, Int(first + 1).x, Int(first).x });
+         right &&= all(ImageFetchu32(images[IMAGE_UINT_SAMPLED], Texel(id, 0), 0) == Uint(id));
+         right &&= all(ImageFetchu32(IMAGE_UINT_SAMPLED, Texel(id, 0), 0) == Uint(id));
+         right &&= all(ImageSampleLodu32(images[IMAGE_UINT_SAMPLED], samplers[SAMPLER_NEAREST], uv, 0) == Uint(id));
+         right &&= all(ImageSampleLodu32(IMAGE_UINT_SAMPLED, SAMPLER_NEAREST, uv, 0) == Uint(id));
+         right &&= all(ImageSampleLodOffsetu32(images[IMAGE_UINT_SAMPLED], samplers[SAMPLER_NEAREST], moved, 0, OFFSET) == Uint(id));
+         right &&= all(ImageGatheru32(images[IMAGE_UINT_SAMPLED], samplers[SAMPLER_NEAREST], GatherUv(texel), 1) == u32x4.{ Uint(first + 8).y, Uint(first + 9).y, Uint(first + 1).y, Uint(first).y });
+         right &&= all(ImageGatheru32(IMAGE_UINT_SAMPLED, SAMPLER_NEAREST, GatherUv(texel), 2) == u32x4.{ Uint(first + 8).z, Uint(first + 9).z, Uint(first + 1).z, Uint(first).z });
+         right &&= all(ImageGatherOffsetu32(images[IMAGE_UINT_SAMPLED], samplers[SAMPLER_NEAREST], GatherUv(texel - OFFSET), 0, OFFSET) == u32x4.{ Uint(first + 8).x, Uint(first + 9).x, Uint(first + 1).x, Uint(first).x });
+         ExpectAll(data, right);
+   }
+} @imagetest
+
 // the offset has to be a constant
 Images_VariableOffset :: (data: *ImageTestData) {
    using spirvIntrinsics;

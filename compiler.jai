@@ -846,9 +846,9 @@ GenerateImageFunction :: (data: *CompilationData, textureFunction: *ResourceFunc
       assert(data.shaderType == .Fragment, "% only exists in fragment shaders (the lod is implicit). loc: %", name, GetLocationString(cpc));
    }
 
-   // the type of the image is what it is used as. the sampled type is the type of the components of what is read from it (ImageSamples32, ImageFetchs32, ImageReads32 and ImageReadu32 read integers).
+   // the type of the image is what it is used as. the sampled type is the type of the components of what is read from it (ImageSamples32, ImageFetchu32, ImageGathers32, ImageReadu32... read integers).
    sampledType := cast(*Type_Info) f32;
-   if (operation == .Sample || operation == .Fetch || operation == .Read)  sampledType = GetScalarTypeOrVectorElementType(resultType);
+   if (operation == .Sample || operation == .SampleLod || operation == .Gather || operation == .Fetch || operation == .Read)  sampledType = GetScalarTypeOrVectorElementType(resultType);
 
    imageType := MakeImageType(data, kind, sampledType, isStorage, isDepth);
    imageSSAId := GenerateInstructions(data, arguments[0], general, function, currentFunction, .{ accessChainBaseArrayElementTypeIfImageHeap = imageType });

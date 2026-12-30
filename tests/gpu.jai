@@ -232,7 +232,7 @@ Run :: (spirv: string, address: u64) -> bool {
 }
 
 // what the @imagetest cases use, their indices in the heaps are in data.jai:
-//    one storage image for each of IMAGE_FORMATS
+//    one storage image for each of IMAGE_FORMATS. the ones of SAMPLED_FORMATS are sampled images too, those are the last in the heap
 //    the depth image, once for each of DEPTH_VIEWS. depths is what is in it: x first, then y, then the layer
 //    for each of KIND_IMAGES an R32_SINT storage image, and an R32G32B32A32_SFLOAT one as a storage image and as a sampled image
 //    a sampler that compares, the result is 1 if reference < depth, and one that doesnt
@@ -242,16 +242,18 @@ CreateImages :: (depths: [] float32) {
    vkGetPhysicalDeviceProperties2(physicalDevice, *properties);
    {
       using heapProperties;
-      resourceHeap = CreateHeap(IMAGE_FORMATS.count + DEPTH_VIEWS.count + KIND_IMAGES.count * 3, imageDescriptorSize, imageDescriptorAlignment, resourceHeapAlignment, minResourceHeapReservedRange);
+      resourceHeap = CreateHeap(IMAGE_FORMATS.count + DEPTH_VIEWS.count + KIND_IMAGES.count * 3 + SAMPLED_FORMATS.count, imageDescriptorSize, imageDescriptorAlignment, resourceHeapAlignment, minResourceHeapReservedRange);
       samplerHeap  = CreateHeap(2, samplerDescriptorSize, samplerDescriptorAlignment, samplerHeapAlignment, minSamplerHeapReservedRange);
    }
 
    BeginCommands();
 
    for IMAGE_FORMATS {
-      image := CreateImage(it, VK_IMAGE_TYPE_2D, .{ IMAGE_SIZE, IMAGE_SIZE, 1 }, 1, VK_IMAGE_USAGE_STORAGE_BIT);
+      isSampled, sampledIndex := array_find(SAMPLED_FORMATS, it);
+      image := CreateImage(it, VK_IMAGE_TYPE_2D, .{ IMAGE_SIZE, IMAGE_SIZE, 1 }, 1, ifx isSampled then VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT else VK_IMAGE_USAGE_STORAGE_BIT);
       ChangeLayout(image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
       WriteImageDescriptor(it_index, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, image, it, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+      if (isSampled) WriteImageDescriptor(IMAGE_FORMATS.count + DEPTH_VIEWS.count + KIND_IMAGES.count * 3 + sampledIndex, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, image, it, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1);
    }
 
    // the depth image. a cube map is 6 layers, there are two of them
@@ -324,6 +326,8 @@ IMAGE_FORMATS  :: VkFormat.[
 ];
 
 // the sizes are all different, so a size that is in the wrong order is wrong
+SAMPLED_FORMATS :: VkFormat.[VK_FORMAT_R32G32B32A32_SINT, VK_FORMAT_R32G32B32A32_UINT];
+
 KindImage :: struct { type: VkImageType; viewType: VkImageViewType; extent: VkExtent3D; layers: u32; }
 KIND_IMAGES    :: KindImage.[
    .{ VK_IMAGE_TYPE_1D, VK_IMAGE_VIEW_TYPE_1D,       .{ 100, 1, 1 },  1 },

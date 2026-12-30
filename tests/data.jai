@@ -94,6 +94,10 @@ IMAGE_ARRAY_R32_SINT:      u32 : 19;
 IMAGE_ARRAY_FLOAT:         u32 : 20;
 IMAGE_ARRAY_SAMPLED:       u32 : 21;
 
+// the images of IMAGE_R32G32B32A32_SINT and IMAGE_R32G32B32A32_UINT, as sampled images. the order is the order of SAMPLED_FORMATS in gpu.jai
+IMAGE_SINT_SAMPLED:        u32 : 22;
+IMAGE_UINT_SAMPLED:        u32 : 23;
+
 // the indices of the samplers in their heap. the result of the compare is 1 if reference < depth. both are nearest and clamp
 SAMPLER_DEPTH_LESS:        u32 : 0;
 SAMPLER_NEAREST:           u32 : 1;
