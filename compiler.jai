@@ -2388,6 +2388,7 @@ CompileToSpirv :: (header: *Code_Procedure_Header, type: ShaderType, workgroupSi
       for GetUsedBuiltinVariables(*data) {
          builtIn := BUILTIN_VARIABLES[it].builtIn;
          if (builtIn == .SampleId) WriteSingleInstruction(*b, .Capability, SpvCapability.SampleRateShading);
+         if (builtIn == .DrawIndex) RequireCapability(*data, .DrawParameters);
          if (builtIn == .SubgroupSize || builtIn == .SubgroupLocalInvocationId || builtIn == .NumSubgroups || builtIn == .SubgroupId)  RequireCapability(*data, .GroupNonUniform);
          if (builtIn == .HitTriangleVertexPositionsKHR) {
             RequireCapability(*data, .RayTracingPositionFetchKHR);

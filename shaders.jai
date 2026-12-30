@@ -6077,6 +6077,22 @@ TestTaskNoPayload :: (data: *TestTaskData) {
    EmitMeshTasks(1, 1, 1);
 } @task @1
 
+// the draw of a multi draw. the mesh shader after a task shader cant read drawindex, it gets it in the payload
+TestTaskDrawIndex :: (data: *TestTaskData) {
+   using spirvIntrinsics;
+   payload: TestTaskPayload; @taskpayload
+   payload.count = cast(u32) drawindex;
+   EmitMeshTasks(data.values[drawindex], 1, 1, *payload);
+} @task @1
+
+// without a task shader
+TestMeshDrawIndex :: (v: [] TestOut, p: [] TestPrim, data: *TestTaskData) {
+   using spirvIntrinsics;
+   SetMeshOutputs(3, 1);
+   for 0..2  meshvertices[it].position = .{ cast(f32) data.values[drawindex], cast(f32) it, 0, 1 };
+   meshtriangles[0] = .{ 0, 1, 2 };
+} @mesh @1 @3_1 @triangles
+
 TestTaskLiteralsAndRuntimeCounts :: (data: *TestTaskData) {
    using spirvIntrinsics;
    EmitMeshTasks(data.count, data.values[0] + 1, 1);

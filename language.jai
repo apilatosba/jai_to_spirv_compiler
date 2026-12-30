@@ -959,6 +959,9 @@ BUILTIN_VARIABLES :: BuiltinVariable.[
    .{ "globalinvocationid",   "u32x3",    .GlobalInvocationId,       .Task | .Mesh | .Compute, .Input },
    .{ "localinvocationindex", "u32",      .LocalInvocationIndex,     .Task | .Mesh | .Compute, .Input },
    .{ "numworkgroups",        "u32x3",    .NumWorkgroups,            .Task | .Mesh | .Compute, .Input },
+   // the index of the draw in an indirect draw with more than one (vkCmdDrawMeshTasksIndirectEXT...), 0 in the others. the device needs shaderDrawParameters.
+   // only the first stage has it: if there is a task shader the mesh shader reads garbage, the task shader has to give it in the task payload. the compiler cant check it
+   .{ "drawindex",            "s32",      .DrawIndex,                .Task | .Mesh, .Input },
    .{ "launchid",             "u32x3",    .LaunchIdKHR,              RAY_TRACING_STAGES, .Input },
    .{ "launchsize",           "u32x3",    .LaunchSizeKHR,            RAY_TRACING_STAGES, .Input },
    .{ "worldrayorigin",       "f32x3",    .WorldRayOriginKHR,        .Rchit | .Rmiss | .Rahit | .Rint, .Input },

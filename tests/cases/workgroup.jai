@@ -63,3 +63,8 @@ Workgroup_F6 :: (data: *TestData) {
    fws = p.*;
    Out(data, fws.v.y);
 } @gputest
+
+// there are no draws in a compute shader
+Workgroup_DrawIndex :: (data: *TestData) {
+   Out(data, spirvIntrinsics.drawindex);
+} @compileerror @"drawindex is not available in Compute shaders"
