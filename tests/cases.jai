@@ -18,6 +18,7 @@
 #load "cases/swizzle.jai";
 #load "cases/multiple_assignment.jai";
 #load "cases/vector_comparisons.jai";
+#load "cases/vector_subscripts.jai";
 #load "cases/images.jai";
 #load "cases/image_atomics.jai";
 #load "cases/image_kinds.jai";

@@ -2899,7 +2899,7 @@ TestComputeRayQuery :: (data: *TestRayQueryData) {
       if RayQueryGetCandidateType(*q) == .Triangle {
          if RayQueryGetIntersectionFrontFace(*q, false) && RayQueryGetIntersectionT(*q, false) > 0  RayQueryConfirmIntersection(*q);
       } else {
-         RayQueryGenerateIntersection(*q, 5);
+         if RayQueryGetIntersectionCandidateAABBOpaque(*q)  RayQueryGenerateIntersection(*q, 5);
       }
    }
 
@@ -2911,6 +2911,7 @@ TestComputeRayQuery :: (data: *TestRayQueryData) {
       data.dir = RayQueryGetIntersectionObjectRayDirection(*q, true) + RayQueryGetWorldRayDirection(*q);
       data.dir += RayQueryGetIntersectionObjectToWorld(*q, true) * f32x4.{ 0, 0, 0, 1 } + RayQueryGetIntersectionWorldToObject(*q, true) * f32x4.{ 1, 0, 0, 0 };
       data.flags = cast(u32) RayQueryGetRayFlags(*q);
+      data.flags += RayQueryGetIntersectionInstanceShaderBindingTableRecordOffset(*q, true);
    }
    RayQueryTerminate(*q);
 } @compute @1
@@ -4079,7 +4080,7 @@ TestBroadcastFloat :: (o: [] TestOut, p: [] TestPrim, data: *TestData) {
    d := 0.5 * v;
    e := v / s;
    f := 1 / v;
-   g := data.v4 % 3;
+   g := mod(data.v4, 3);
    h := data.v2 - 1;
    v += s;
    v *= 2;

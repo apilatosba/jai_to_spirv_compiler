@@ -162,6 +162,8 @@ operator *  :: (a: mat4, b: mat4)   -> mat4  { return SpirvIntrinsics.mul(a, b);
 // arithmetic on vectors. jai typechecks the shader with these, the backend generates the instructions from the operator node itself. their bodies are the cpu implementations (see cpu.jai).
 // a scalar operand is broadcast to a vector (vector + scalar is vector + .{ scalar, scalar, ... }), see DoBinaryArithmetic.
 // a comparison compares each component, == and != too. the result is a vector of bools: if any(v > 1), if all(a == b)
+// jai has no % for floats, so vectors of floats dont have it either: mod(v, 4). % of integers has the sign of the left operand like in jai (-1 % 4 is -1), mod the sign of the right one (mod(-1, 4) is 3).
+// v[i] is a component, the index can be a variable: v[i] = 1; v[i] += 2; matrix[column][row]. p[i] of a pointer to a vector is still the vector at p + i.
 #insert #run -> string {
    builder: String_Builder;
 
@@ -179,6 +181,11 @@ operator *  :: (a: mat4, b: mat4)   -> mat4  { return SpirvIntrinsics.mul(a, b);
       .{ "f64x2", "f64", false, true  }, .{ "f64x3", "f64", false, true  }, .{ "f64x4", "f64", false, true  },
    ];
 
+   DeclareSubscript :: (builder: *String_Builder, vector: string, scalar: string) {
+      print_to_builder(builder, "operator [] :: (v: %, i: int) -> % { return (cast(*%) *v)[i]; }\n", vector, scalar, scalar);
+      print_to_builder(builder, "operator *[] :: (v: *%, i: int) -> *% { return (cast(*%) v) + i; }\n", vector, scalar, scalar);
+   }
+
    DeclareOperator :: (builder: *String_Builder, op: string, vector: string, scalar: string, returnType: string) {
       print_to_builder(builder, "operator % :: (a: %, b: %) -> % { % }\n", op, vector, vector, returnType, VectorOperatorBody(op, vector, true,  true));
       print_to_builder(builder, "operator % :: (a: %, b: %) -> % { % }\n", op, vector, scalar, returnType, VectorOperatorBody(op, vector, true,  false));
@@ -187,7 +194,7 @@ operator *  :: (a: mat4, b: mat4)   -> mat4  { return SpirvIntrinsics.mul(a, b);
 
    for v: VECTORS {
       INT_OPERATORS   :: string.["+", "-", "*", "/", "%", "&", "|", "^"];
-      FLOAT_OPERATORS :: string.["+", "-", "*", "/", "%"];
+      FLOAT_OPERATORS :: string.["+", "-", "*", "/"];
       operators: [] string = FLOAT_OPERATORS;
       if (v.isInt) operators = INT_OPERATORS;
       for op: operators  DeclareOperator(*builder, op, v.name, v.scalar, v.name);
@@ -196,10 +203,12 @@ operator *  :: (a: mat4, b: mat4)   -> mat4  { return SpirvIntrinsics.mul(a, b);
       for op: string.["<", ">", "<=", ">=", "==", "!="]  DeclareOperator(*builder, op, v.name, v.scalar, tprint("bool%", count));
 
       if (v.isSigned) print_to_builder(*builder, "operator - :: (a: %) -> % { % }\n", v.name, v.name, VectorNegateBody(v.name));
+      DeclareSubscript(*builder, v.name, v.scalar);
    }
 
    for name: string.["bool2", "bool3", "bool4"] {
       for op: string.["==", "!="]  DeclareOperator(*builder, op, name, "bool", name);
+      DeclareSubscript(*builder, name, "bool");
    }
 
    return builder_to_string(*builder);
@@ -947,20 +956,28 @@ MathIntrinsic :: struct {
 //
 MATH_MODULE_INTRINSICS :: string.["sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sqrt", "pow", "exp", "log", "abs", "floor", "ceil", "saturate", "lerp", "isnan", "isinf"];
 
+// the f64 overloads of Math that are the intrinsic
+MATH_MODULE_F64_INTRINSICS :: string.["sqrt", "abs", "floor", "ceil", "saturate", "lerp", "isnan", "isinf", "ldexp", "frexp"];
+
 IsMathModuleOverload :: (name: string, type: string) -> bool {
-   return type == "f32" && array_find(MATH_MODULE_INTRINSICS, name);
+   return (type == "f32" && array_find(MATH_MODULE_INTRINSICS, name)) || (type == "f64" && array_find(MATH_MODULE_F64_INTRINSICS, name));
 }
 
 // the integer overloads are only 32 bit. with 64 bit ones too min(x, 3) is ambiguous for jai (x: s32 can be s64 too, as the literal can be s32).
 FLOATS            :: string.["f32", "f32x2", "f32x3", "f32x4"];
 FLOAT_VECTORS     :: string.["f32x2", "f32x3", "f32x4"];
+// for the functions that also take f64. spirv only has sin, exp, pow... and the derivatives for f32
+FLOATS_AND_F64    :: string.["f32", "f32x2", "f32x3", "f32x4", "f64", "f64x2", "f64x3", "f64x4"];
+ALL_FLOAT_VECTORS :: string.["f32x2", "f32x3", "f32x4", "f64x2", "f64x3", "f64x4"];
 SIGNED_INTEGERS   :: string.["s32", "s32x2", "s32x3", "s32x4"];
 INTEGER_VECTORS   :: string.["s32x2", "s32x3", "s32x4", "u32x2", "u32x3", "u32x4"];
 INTEGERS          :: string.["s32", "s32x2", "s32x3", "s32x4", "u32", "u32x2", "u32x3", "u32x4"];
 UNSIGNED_INTEGERS :: string.["u32", "u32x2", "u32x3", "u32x4"];
 MATRICES          :: string.["mat2", "mat3", "mat4"];
+ALL_MATRICES      :: string.["mat2", "mat3", "mat4", "f32x3x4"];
 
 UNARY_FLOAT    :: MathIntrinsicSignature.[.{ "(x: T) -> T", FLOATS }];
+UNARY_FLOAT_OR_F64 :: MathIntrinsicSignature.[.{ "(x: T) -> T", FLOATS_AND_F64 }];
 BINARY_FLOAT   :: MathIntrinsicSignature.[.{ "(x: T, y: T) -> T", FLOATS }];
 
 MATH_INTRINSICS :: MathIntrinsic.[
@@ -971,8 +988,8 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "acos",        UNARY_FLOAT, .Acos,        .Bad,    .Bad,    .Nop, false },
    .{ "atan",        UNARY_FLOAT, .Atan,        .Bad,    .Bad,    .Nop, false },
    .{ "atan2",       .[.{ "(y: T, x: T) -> T", FLOATS }], .Atan2, .Bad, .Bad, .Nop, false },
-   .{ "sqrt",        UNARY_FLOAT, .Sqrt,        .Bad,    .Bad,    .Nop, false },
-   .{ "inversesqrt", UNARY_FLOAT, .InverseSqrt, .Bad,    .Bad,    .Nop, false },
+   .{ "sqrt",        UNARY_FLOAT_OR_F64, .Sqrt,        .Bad,    .Bad,    .Nop, false },
+   .{ "inversesqrt", UNARY_FLOAT_OR_F64, .InverseSqrt, .Bad,    .Bad,    .Nop, false },
    .{ "pow",         BINARY_FLOAT, .Pow,        .Bad,    .Bad,    .Nop, false },
    .{ "sinh",        UNARY_FLOAT, .Sinh,        .Bad,    .Bad,    .Nop, false },
    .{ "cosh",        UNARY_FLOAT, .Cosh,        .Bad,    .Bad,    .Nop, false },
@@ -984,39 +1001,40 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "exp2",        UNARY_FLOAT, .Exp2,        .Bad,    .Bad,    .Nop, false },
    .{ "log",         UNARY_FLOAT, .Log,         .Bad,    .Bad,    .Nop, false },
    .{ "log2",        UNARY_FLOAT, .Log2,        .Bad,    .Bad,    .Nop, false },
-   .{ "ldexp",       .[.{ "(x: T, exponent: S) -> T", FLOATS }], .Ldexp, .Bad, .Bad, .Nop, false }, // x * exp2(exponent)
+   .{ "ldexp",       .[.{ "(x: T, exponent: S) -> T", FLOATS_AND_F64 }], .Ldexp, .Bad, .Bad, .Nop, false }, // x * exp2(exponent)
    // these return two values. the value of the call in an expression is the first one
-   .{ "modf",        .[.{ "(x: T) -> (fraction: T, whole: T)", FLOATS }],    .ModfStruct,  .Bad, .Bad, .Nop, false }, // both have the sign of x. frac(x) is never negative
-   .{ "frexp",       .[.{ "(x: T) -> (mantissa: T, exponent: S)", FLOATS }], .FrexpStruct, .Bad, .Bad, .Nop, false }, // x is ldexp(mantissa, exponent). the mantissa is 0 or in [0.5, 1), with the sign of x
-   .{ "abs",         .[.{ "(x: T) -> T", FLOATS }, .{ "(x: T) -> T", SIGNED_INTEGERS }], .FAbs,  .SAbs,  .Bad, .Nop, false },
-   .{ "sign",        .[.{ "(x: T) -> T", FLOATS }, .{ "(x: T) -> T", SIGNED_INTEGERS }], .FSign, .SSign, .Bad, .Nop, false },
-   .{ "floor",       UNARY_FLOAT, .Floor,       .Bad,    .Bad,    .Nop, false },
-   .{ "ceil",        UNARY_FLOAT, .Ceil,        .Bad,    .Bad,    .Nop, false },
-   .{ "round",       UNARY_FLOAT, .RoundEven,   .Bad,    .Bad,    .Nop, false }, // hlsl rounds halfway cases to even
-   .{ "trunc",       UNARY_FLOAT, .Trunc,       .Bad,    .Bad,    .Nop, false },
-   .{ "frac",        UNARY_FLOAT, .Fract,       .Bad,    .Bad,    .Nop, false },
+   .{ "modf",        .[.{ "(x: T) -> (fraction: T, whole: T)", FLOATS_AND_F64 }],    .ModfStruct,  .Bad, .Bad, .Nop, false }, // both have the sign of x. frac(x) is never negative
+   .{ "frexp",       .[.{ "(x: T) -> (mantissa: T, exponent: S)", FLOATS_AND_F64 }], .FrexpStruct, .Bad, .Bad, .Nop, false }, // x is ldexp(mantissa, exponent). the mantissa is 0 or in [0.5, 1), with the sign of x
+   .{ "abs",         .[.{ "(x: T) -> T", FLOATS_AND_F64 }, .{ "(x: T) -> T", SIGNED_INTEGERS }], .FAbs,  .SAbs,  .Bad, .Nop, false },
+   .{ "sign",        .[.{ "(x: T) -> T", FLOATS_AND_F64 }, .{ "(x: T) -> T", SIGNED_INTEGERS }], .FSign, .SSign, .Bad, .Nop, false },
+   .{ "floor",       UNARY_FLOAT_OR_F64, .Floor,       .Bad,    .Bad,    .Nop, false },
+   .{ "ceil",        UNARY_FLOAT_OR_F64, .Ceil,        .Bad,    .Bad,    .Nop, false },
+   .{ "round",       UNARY_FLOAT_OR_F64, .RoundEven,   .Bad,    .Bad,    .Nop, false }, // hlsl rounds halfway cases to even
+   .{ "trunc",       UNARY_FLOAT_OR_F64, .Trunc,       .Bad,    .Bad,    .Nop, false },
+   .{ "frac",        UNARY_FLOAT_OR_F64, .Fract,       .Bad,    .Bad,    .Nop, false },
+   .{ "mod",         .[.{ "(x: T, y: T) -> T", FLOATS_AND_F64 }, .{ "(x: T, y: C) -> T", ALL_FLOAT_VECTORS }], .Bad, .Bad, .Bad, .FMod, true }, // x - y * floor(x / y), the sign of y: mod(-0.25, 1) is 0.75
    // if an argument is nan, min and max return the other one, and clamp and saturate of nan are the minimum (NMin...). with FMin... the driver would decide.
    // on the cpu they are plain comparisons, what they return for nan depends on the backend of jai
-   .{ "min",         .[.{ "(x: T, y: T) -> T", FLOATS }, .{ "(x: T, y: T) -> T", INTEGERS }], .NMin, .SMin, .UMin, .Nop, false },
-   .{ "max",         .[.{ "(x: T, y: T) -> T", FLOATS }, .{ "(x: T, y: T) -> T", INTEGERS }], .NMax, .SMax, .UMax, .Nop, false },
-   .{ "clamp",       .[.{ "(x: T, minValue: T, maxValue: T) -> T", FLOATS }, .{ "(x: T, minValue: T, maxValue: T) -> T", INTEGERS },
-                       .{ "(x: T, minValue: C, maxValue: C) -> T", FLOAT_VECTORS }, .{ "(x: T, minValue: C, maxValue: C) -> T", INTEGER_VECTORS }], .NClamp, .SClamp, .UClamp, .Nop, true },
-   .{ "saturate",    UNARY_FLOAT, .NClamp,      .Bad,    .Bad,    .Nop, true }, // clamp(x, 0, 1)
-   .{ "lerp",        .[.{ "(a: T, b: T, t: T) -> T", FLOATS }, .{ "(a: T, b: T, t: C) -> T", FLOAT_VECTORS }], .FMix, .Bad, .Bad, .Nop, true },
-   .{ "step",        .[.{ "(edge: T, x: T) -> T", FLOATS }, .{ "(edge: C, x: T) -> T", FLOAT_VECTORS }], .Step, .Bad, .Bad, .Nop, true },
-   .{ "smoothstep",  .[.{ "(edge0: T, edge1: T, x: T) -> T", FLOATS }, .{ "(edge0: C, edge1: C, x: T) -> T", FLOAT_VECTORS }], .SmoothStep, .Bad, .Bad, .Nop, true },
-   .{ "dot",         .[.{ "(a: T, b: T) -> C", FLOAT_VECTORS }, .{ "(a: T, b: T) -> C", INTEGER_VECTORS }], .Bad, .Bad, .Bad, .Dot, false }, // of integers it is OpSDot or OpUDot, the device needs shaderIntegerDotProduct
-   .{ "cross",       .[.{ "(a: T, b: T) -> T", .["f32x3"] }],    .Cross,     .Bad, .Bad, .Nop, false },
-   .{ "length",      .[.{ "(x: T) -> C", FLOAT_VECTORS }],       .Length,    .Bad, .Bad, .Nop, false },
-   .{ "distance",    .[.{ "(a: T, b: T) -> C", FLOAT_VECTORS }], .Distance,  .Bad, .Bad, .Nop, false },
-   .{ "normalize",   .[.{ "(x: T) -> T", FLOAT_VECTORS }],       .Normalize, .Bad, .Bad, .Nop, false },
-   .{ "reflect",     .[.{ "(incident: T, normal: T) -> T", FLOAT_VECTORS }], .Reflect, .Bad, .Bad, .Nop, false },
-   .{ "refract",     .[.{ "(incident: T, normal: T, eta: C) -> T", FLOAT_VECTORS }], .Refract, .Bad, .Bad, .Nop, false },
+   .{ "min",         .[.{ "(x: T, y: T) -> T", FLOATS_AND_F64 }, .{ "(x: T, y: T) -> T", INTEGERS }], .NMin, .SMin, .UMin, .Nop, false },
+   .{ "max",         .[.{ "(x: T, y: T) -> T", FLOATS_AND_F64 }, .{ "(x: T, y: T) -> T", INTEGERS }], .NMax, .SMax, .UMax, .Nop, false },
+   .{ "clamp",       .[.{ "(x: T, minValue: T, maxValue: T) -> T", FLOATS_AND_F64 }, .{ "(x: T, minValue: T, maxValue: T) -> T", INTEGERS },
+                       .{ "(x: T, minValue: C, maxValue: C) -> T", ALL_FLOAT_VECTORS }, .{ "(x: T, minValue: C, maxValue: C) -> T", INTEGER_VECTORS }], .NClamp, .SClamp, .UClamp, .Nop, true },
+   .{ "saturate",    UNARY_FLOAT_OR_F64, .NClamp,      .Bad,    .Bad,    .Nop, true }, // clamp(x, 0, 1)
+   .{ "lerp",        .[.{ "(a: T, b: T, t: T) -> T", FLOATS_AND_F64 }, .{ "(a: T, b: T, t: C) -> T", ALL_FLOAT_VECTORS }], .FMix, .Bad, .Bad, .Nop, true },
+   .{ "step",        .[.{ "(edge: T, x: T) -> T", FLOATS_AND_F64 }, .{ "(edge: C, x: T) -> T", ALL_FLOAT_VECTORS }], .Step, .Bad, .Bad, .Nop, true },
+   .{ "smoothstep",  .[.{ "(edge0: T, edge1: T, x: T) -> T", FLOATS_AND_F64 }, .{ "(edge0: C, edge1: C, x: T) -> T", ALL_FLOAT_VECTORS }], .SmoothStep, .Bad, .Bad, .Nop, true },
+   .{ "dot",         .[.{ "(a: T, b: T) -> C", ALL_FLOAT_VECTORS }, .{ "(a: T, b: T) -> C", INTEGER_VECTORS }], .Bad, .Bad, .Bad, .Dot, false }, // of integers it is OpSDot or OpUDot, the device needs shaderIntegerDotProduct
+   .{ "cross",       .[.{ "(a: T, b: T) -> T", .["f32x3", "f64x3"] }],    .Cross,     .Bad, .Bad, .Nop, false },
+   .{ "length",      .[.{ "(x: T) -> C", ALL_FLOAT_VECTORS }],       .Length,    .Bad, .Bad, .Nop, false },
+   .{ "distance",    .[.{ "(a: T, b: T) -> C", ALL_FLOAT_VECTORS }], .Distance,  .Bad, .Bad, .Nop, false },
+   .{ "normalize",   .[.{ "(x: T) -> T", ALL_FLOAT_VECTORS }],       .Normalize, .Bad, .Bad, .Nop, false },
+   .{ "reflect",     .[.{ "(incident: T, normal: T) -> T", ALL_FLOAT_VECTORS }], .Reflect, .Bad, .Bad, .Nop, false },
+   .{ "refract",     .[.{ "(incident: T, normal: T, eta: C) -> T", ALL_FLOAT_VECTORS }], .Refract, .Bad, .Bad, .Nop, false },
    .{ "transpose",   .[.{ "(m: T) -> T", MATRICES }],            .Bad,           .Bad, .Bad, .Transpose, false },
    .{ "determinant", .[.{ "(m: T) -> f32", MATRICES }],          .Determinant,   .Bad, .Bad, .Nop, false },
    .{ "inverse",     .[.{ "(m: T) -> T", MATRICES }],            .MatrixInverse, .Bad, .Bad, .Nop, false },
-   // matrix times matrix, matrix times column vector, row vector times matrix
-   .{ "mul",         .[.{ "(a: T, b: T) -> T", MATRICES }, .{ "(m: T, v: M) -> M", MATRICES }, .{ "(v: M, m: T) -> M", MATRICES }], .Bad, .Bad, .Bad, .MatrixTimesMatrix, false },
+   // matrix times matrix, matrix times column vector, row vector times matrix, matrix times scalar (jai doesnt allow an operator for it)
+   .{ "mul",         .[.{ "(a: T, b: T) -> T", MATRICES }, .{ "(m: T, v: M) -> M", MATRICES }, .{ "(v: M, m: T) -> M", MATRICES }, .{ "(m: T, s: f32) -> T", ALL_MATRICES }], .Bad, .Bad, .Bad, .MatrixTimesMatrix, false },
    // column vector times row vector. the column i of the result is a * b[i]
    .{ "outerproduct", .[.{ "(a: M, b: M) -> T", MATRICES }], .Bad, .Bad, .Bad, .OuterProduct, false },
    // derivatives, fragment shaders only
@@ -1032,8 +1050,8 @@ MATH_INTRINSICS :: MathIntrinsic.[
    .{ "fwidthcoarse", UNARY_FLOAT, .Bad,        .Bad,    .Bad,    .FwidthCoarse, false },
 
    // a float is nan or infinity. of a vector it is a bool for each component: if any(isnan(v))
-   .{ "isnan",       .[.{ "(x: T) -> B", FLOATS }], .Bad, .Bad, .Bad, .IsNan, false },
-   .{ "isinf",       .[.{ "(x: T) -> B", FLOATS }], .Bad, .Bad, .Bad, .IsInf, false },
+   .{ "isnan",       .[.{ "(x: T) -> B", FLOATS_AND_F64 }], .Bad, .Bad, .Bad, .IsNan, false },
+   .{ "isinf",       .[.{ "(x: T) -> B", FLOATS_AND_F64 }], .Bad, .Bad, .Bad, .IsInf, false },
 
    // true if any component is true, if all of them are
    .{ "any",         .[.{ "(x: T) -> bool", .["bool2", "bool3", "bool4"] }], .Bad, .Bad, .Bad, ._Any, false },
@@ -1195,6 +1213,8 @@ RAY_QUERY_INTRINSICS :: RayQueryIntrinsic.[
    .{ "RayQueryGetIntersectionObjectToWorld",       "(q: *RayQuery, committed: bool) -> f32x3x4",  .RayQueryGetIntersectionObjectToWorldKHR,          .Argument  },
    .{ "RayQueryGetIntersectionWorldToObject",       "(q: *RayQuery, committed: bool) -> f32x3x4",  .RayQueryGetIntersectionWorldToObjectKHR,          .Argument  },
    .{ "RayQueryGetIntersectionTriangleVertexPositions", "(q: *RayQuery, committed: bool) -> [3] f32x3", .RayQueryGetIntersectionTriangleVertexPositionsKHR, .Argument }, // object space, see hittrianglevertexpositions
+   .{ "RayQueryGetIntersectionInstanceShaderBindingTableRecordOffset", "(q: *RayQuery, committed: bool) -> u32", .RayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetKHR, .Argument },
+   .{ "RayQueryGetIntersectionCandidateAABBOpaque", "(q: *RayQuery) -> bool",                      .RayQueryGetIntersectionCandidateAABBOpaqueKHR,    .None      }, // only if the candidate is an AABB
    .{ "RayQueryGetRayTMin",                         "(q: *RayQuery) -> f32",                       .RayQueryGetRayTMinKHR,                            .None      },
    .{ "RayQueryGetRayFlags",                        "(q: *RayQuery) -> RayFlags",                  .RayQueryGetRayFlagsKHR,                           .None      },
    .{ "RayQueryGetWorldRayOrigin",                  "(q: *RayQuery) -> f32x3",                     .RayQueryGetWorldRayOriginKHR,                     .None      },

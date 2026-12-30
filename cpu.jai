@@ -27,21 +27,14 @@ MatrixSize :: (type: string) -> int {
 }
 
 // the body of a vector operator. the operands that are vectors are their components (a + b is .{ a.x + b.x, a.y + b.y, ... }), a scalar operand is broadcast.
-// jai doesnt have % for floats, it is truncated like FRem.
 VectorOperatorBody :: (op: string, type: string, leftIsVector: bool, rightIsVector: bool) -> string {
-   component, count := VectorShape(type);
-   isFloat := component == "f32" || component == "f64";
-
+   _, count := VectorShape(type);
    components: [..] string;
    components.allocator = temp;
    for 0..count - 1 {
       left  := ifx leftIsVector  then tprint("a.%", VECTOR_COMPONENT_NAMES[it]) else "a";
       right := ifx rightIsVector then tprint("b.%", VECTOR_COMPONENT_NAMES[it]) else "b";
-      if (op == "%" && isFloat) {
-         array_add(*components, tprint("cast(%) CpuFloatRemainder(%, %)", component, left, right));
-      } else {
-         array_add(*components, tprint("% % %", left, op, right));
-      }
+      array_add(*components, tprint("% % %", left, op, right));
    }
 
    return tprint("return .{ % };", join(..components, ", "));
@@ -185,6 +178,7 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
       case "round";        return Componentwise("CpuRoundEven(x)");
       case "trunc";        return Componentwise("CpuTrunc(x)");
       case "frac";         return Componentwise("x - floor(cast(float64) x)");
+      case "mod";          return Componentwise("CpuMod(x, y)");
       case "min";          return Componentwise("ifx y < x then y else x");
       case "max";          return Componentwise("ifx x < y then y else x");
       case "clamp";        return Componentwise("ifx x < minValue then minValue else ifx x > maxValue then maxValue else x");
@@ -205,8 +199,13 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
       case "fwidth";       return Componentwise("0");
 
       // the exponent bits are all set. infinity has no mantissa bits, nan has some
-      case "isnan";        return Componentwise("((cast(*u32) *x).* & 0x7fff_ffff) > 0x7f80_0000");
-      case "isinf";        return Componentwise("((cast(*u32) *x).* & 0x7fff_ffff) == 0x7f80_0000");
+      case "isnan"; #through;
+      case "isinf"; {
+         comparison := ifx name == "isnan" then ">" else "==";
+         isF64 := VectorShape(parameters[0].type) == "f64";
+         if (isF64) return Componentwise(tprint("((cast(*u64) *x).* & 0x7fff_ffff_ffff_ffff) % 0x7ff0_0000_0000_0000", comparison));
+         return Componentwise(tprint("((cast(*u32) *x).* & 0x7fff_ffff) % 0x7f80_0000", comparison));
+      }
 
       // "x.x || x.y..."
       case "any"; #through;
@@ -276,6 +275,8 @@ MathIntrinsicCpuBody :: (name: string, header: string) -> string {
             print_to_builder(*builder, "r: %;", returnType);
             for 0..n - 1  print_to_builder(*builder, " r[%] = mul(a, b[%]);", it, it);
             append(*builder, " return r;");
+         } else if (parameters[1].name == "s") {
+            append(*builder, "r := m; for * r  it.* = it.* * s; return r;");
          } else if (parameters[0].name == "m") {
             // matrix times column vector: the columns weighted by the components of the vector
             n := MatrixSize(parameters[0].type);
@@ -353,15 +354,26 @@ CpuModf :: (x: f32) -> f32, f32 {
    return x - whole, whole;
 }
 
+CpuModf :: (x: f64) -> f64, f64 {
+   whole := CpuTrunc(x);
+   return x - whole, whole;
+}
+
 CpuFrexp :: (x: f32) -> f32, s32 {
    if (x == 0) return x, 0; // frexp of the Math module never returns for 0
    mantissa, exponent := frexp(cast(float64) x);
    return cast(f32) mantissa, exponent;
 }
 
-// the sign of the left operand, like FRem and like % on integers in jai
-CpuFloatRemainder :: (a: float64, b: float64) -> float64 {
-   return a - b * CpuTrunc(a / b);
+CpuFrexp :: (x: f64) -> f64, s32 {
+   if (x == 0) return x, 0;
+   mantissa, exponent := frexp(x);
+   return mantissa, exponent;
+}
+
+// the sign of the right operand, like FMod
+CpuMod :: (a: float64, b: float64) -> float64 {
+   return a - b * floor(a / b);
 }
 
 // log(x + sqrt(x * x + 1)) loses all of its digits if x is negative and big

@@ -290,13 +290,20 @@ IsRayQueryOrHitObject :: (type: *Type_Info) -> bool {
 // a procedure whose calls are generated as an instruction instead of a function: the ones of this module (noted @intrinsic), and the overloads of the Math module that are the math intrinsics (see MATH_MODULE_INTRINSICS)
 IsIntrinsicProcedure :: (header: *Code_Procedure_Header) -> bool {
    if (header.notes.count > 0 && header.notes[0].text == INTRINSIC_NOTE_NAME) return true;
-   if (!IsFromMathModule(header) || !array_find(MATH_MODULE_INTRINSICS, header.name)) return false;
+   if (!IsFromMathModule(header)) return false;
+   isF32Intrinsic := array_find(MATH_MODULE_INTRINSICS, header.name);
+   isF64Intrinsic := array_find(MATH_MODULE_F64_INTRINSICS, header.name);
+   if (!isF32Intrinsic && !isF64Intrinsic) return false;
 
-   // the f32 overload. the others (float64, Vector3...) are not intrinsics, the f32xN ones of this module are
+   // the overload of a scalar. the others (Vector3...) are not intrinsics, the f32xN and f64xN ones of this module are
+   IsOverloadOf :: (tip: *Type_Info_Procedure, type: *Type_Info) -> bool {
+      if (!CompareType(tip.return_types[0], type) && !CompareType(tip.return_types[0], type_info(bool))) return false;
+      for tip.argument_types  if (!CompareType(it, type) && !CompareType(it, type_info(s32))) return false; // the exponent of ldexp is s32
+      return CompareType(tip.argument_types[0], type);
+   }
    tip := cast(*Type_Info_Procedure) header.type;
-   isF32Overload := tip.return_types.count == 1 && (CompareType(tip.return_types[0], type_info(f32)) || CompareType(tip.return_types[0], type_info(bool)));
-   for tip.argument_types  if (!CompareType(it, type_info(f32))) isF32Overload = false;
-   assert(isF32Overload, "this overload of % of the Math module is not supported in a shader, only the f32 one is (the math intrinsics are f32, f32xN and s32). loc: %", header.name, GetLocationString(header));
+   isIntrinsic := (isF32Intrinsic && IsOverloadOf(tip, type_info(f32))) || (isF64Intrinsic && IsOverloadOf(tip, type_info(f64)));
+   assert(isIntrinsic, "this overload of % of the Math module is not supported in a shader, only the % is. loc: %", header.name, ifx !isF64Intrinsic then "f32 one (spirv doesnt have it for f64)" else ifx !isF32Intrinsic then "f64 one" else "f32 and the f64 one", GetLocationString(header));
    return true;
 }
 
@@ -690,8 +697,8 @@ GenerateMathIntrinsic :: (data: *CompilationData, intrinsic: *MathIntrinsic, cpc
 
    // saturate(x) is clamp(x, 0, 1)
    if (intrinsic.name == "saturate") {
-      zero := GetSSAId(data, .{ type = .FloatLiteral, floatLiteral = 0 });
-      one := GetSSAId(data, .{ type = .FloatLiteral, floatLiteral = 1 });
+      zero := GetSSAId(data, FloatLiteralIdentifier(0, resultInfo.bitSize));
+      one := GetSSAId(data, FloatLiteralIdentifier(1, resultInfo.bitSize));
       if (resultInfo.components > 1) {
          zero = Broadcast(data, function, zero, resultType);
          one = Broadcast(data, function, one, resultType);
@@ -710,11 +717,11 @@ GenerateMathIntrinsic :: (data: *CompilationData, intrinsic: *MathIntrinsic, cpc
    if (intrinsic.coreOp != .Nop) {
       op := intrinsic.coreOp;
 
-      // mul is one of three instructions depending on what is multiplied
+      // mul is one of four instructions depending on what is multiplied
       if (op == .MatrixTimesMatrix) {
          leftIsMatrix := IsMatrixType(argumentTypes[0]);
          rightIsMatrix := IsMatrixType(argumentTypes[1]);
-         if (leftIsMatrix && !rightIsMatrix) op = .MatrixTimesVector;
+         if (leftIsMatrix && !rightIsMatrix) op = ifx IsNumericVector(argumentTypes[1]) then SpvOp.MatrixTimesVector else .MatrixTimesScalar;
          if (!leftIsMatrix && rightIsMatrix) op = .VectorTimesMatrix;
       }
 
@@ -4335,6 +4342,7 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       }
 
       case .VectorTimesMatrix; #through;
+      case .MatrixTimesScalar; #through;
       case .MatrixTimesMatrix; {
          assert(operands.count == 4);
          assert(operands[0].type == cast(*Type_Info) SSAId);
@@ -4534,7 +4542,7 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       case .UDiv; #through;
       case .SRem; #through;
       case .UMod; #through;
-      case .FRem; #through;
+      case .FMod; #through;
       case .BitwiseAnd; #through;
       case .BitwiseOr; #through;
       case .BitwiseXor; #through;
@@ -4559,6 +4567,7 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       case .LogicalNotEqual; #through;
       case .LogicalAnd; #through;
       case .VectorTimesScalar; #through;
+      case .VectorExtractDynamic; #through;
       case .LogicalOr; {
          assert(operands.count == 4);
          assert(operands[0].type == cast(*Type_Info) SSAId);
@@ -4616,6 +4625,8 @@ WriteSingleInstruction :: (b: *BuilderType, op: SpvOp, operands: ..Any) {
       case .RayQueryGetIntersectionObjectToWorldKHR; #through;
       case .RayQueryGetIntersectionWorldToObjectKHR; #through;
       case .RayQueryGetIntersectionTriangleVertexPositionsKHR; #through;
+      case .RayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetKHR; #through;
+      case .RayQueryGetIntersectionCandidateAABBOpaqueKHR; #through;
       case .IgnoreIntersectionKHR; #through;
       case .TerminateRayKHR; #through;
       case .ReportIntersectionKHR; #through;
@@ -10411,7 +10422,16 @@ DetermineBinaryOperatorType :: (data: *CompilationData, node: *Code_Node) -> *Ty
                return tira.elementType;
             }
 
-            case; assert(false, "[] of % is not supported. (an operator procedure cant be used either, the jai compiler doesnt tell the metaprogram which one is called. call a procedure instead). loc: %", TypeName(leftType), GetLocationString(node)); return null;
+            case; {
+               // a component of a vector (see DoVectorSubscript)
+               if (IsNumericVector(leftType)) {
+                  componentType := GetStructMembers(cast(*Type_Info_Struct) leftType)[0].type;
+                  TableAdd(*data.codeNodeTypes, node, componentType);
+                  return componentType;
+               }
+            }
+
+            assert(false, "[] of % is not supported. (an operator procedure cant be used either, the jai compiler doesnt tell the metaprogram which one is called. call a procedure instead). loc: %", TypeName(leftType), GetLocationString(node)); return null;
          }
 
 
@@ -13578,8 +13598,42 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
    }
 
    UnionAccess :: struct {
-      entered: bool; // the base became the address of a member of a union (see EnterUnion) or of a part of a vector (see EnterVectorPart), so there can be no indices after a member access
+      entered: bool; // the base became the address of a member of a union (see EnterUnion), of a part of a vector (see EnterVectorPart) or the value of a component (see DoVectorSubscript), so there can be no indices after a member access
       isCopy:  bool; // the base is a copy of a value
+   }
+
+   // v[i] of a vector that the base and the indices access. the only struct that has a [] in a shader is a vector (see DetermineBinaryOperatorType)
+   DoVectorSubscript :: (vectorType: *Type_Info, indexNode: *Code_Node, caller := #scope_caller) #expand {
+      data, b, indices, literalIndices := caller.data, caller.b, caller.indices, caller.literalIndices;
+      base, baseType := caller.currentBaseSSAId, caller.currentBaseSpirvType;
+      componentType := GetStructMembers(cast(*Type_Info_Struct) vectorType)[0].type;
+
+      if (IsUnionAddress(base.*)) {
+         base.* = IndexUnionAddress(data, b, base.*, indexNode, componentType.runtime_size, caller.currentFunction);
+         baseType.* = GetPointerType(componentType, (cast(*TypeInfoPointer) baseType.*).storageClass);
+      } else {
+         s32Type := cast(*Type_Info) s32;
+         indexSSAId := GenerateInstructions(data, indexNode, null, b, caller.currentFunction, .{ spirvShouldHaveBeenType = s32Type });
+
+         if (IsVectorPart(base.*)) {
+            // v.yzw[i] is v[1 + i], the components of an #overlay member are next to each other
+            part := GetVectorPart(data, base.*);
+            if (part.components[0] != 0) indexSSAId = EmitValue(data, b, .IAdd, s32Type, indexSSAId, S32Constant(data, part.components[0]));
+            base.* = part.vectorSSAId;
+            baseType.* = GetPointerType(part.vectorType, part.storageClass);
+            array_add(indices, indexSSAId);
+         } else if (baseType.*.type == TYPE_INFO_POINTER_TAG) {
+            array_add(indices, indexSSAId);
+         } else {
+            // a value: a by-value parameter, a returned vector...
+            vectorSSAId := base.*;
+            if (literalIndices.count > 0) vectorSSAId = EmitCompositeExtract(data, b, .{ type = ._Type, _type = vectorType }, vectorSSAId, literalIndices.*);
+            array_reset(literalIndices);
+            base.* = EmitValue(data, b, .VectorExtractDynamic, componentType, vectorSSAId, indexSSAId);
+            baseType.* = componentType;
+            caller.unionAccess.entered = true;
+         }
+      }
    }
 
    // treat indices, currentBaseSSAId as capture variables.
@@ -13699,7 +13753,8 @@ DoDotsAndArraySubscripts :: (data: *CompilationData, b: *BuilderType, cbo: *Code
          }
 
          case .STRUCT; {
-            DoMemberAccess(leftType, cbo.right, indices, literalIndices);
+            if (cbo.operator_type == .ARRAY_SUBSCRIPT)  DoVectorSubscript(leftType, cbo.right);
+            else                                        DoMemberAccess(leftType, cbo.right, indices, literalIndices);
          }
 
          case .ARRAY; {
@@ -15028,7 +15083,6 @@ GetFloatOpFromOperatorType :: (type: Operator_Type) -> SpvOp {
       case #char "-"; return .FSub;
       case #char "/"; return .FDiv;
       case #char "*"; return .FMul;
-      case #char "%"; return .FRem; // jai's % truncates like C, so FRem (sign of the left operand) not FMod.
       case; assert(false, "type: %", type); return 0;
    }
 }
